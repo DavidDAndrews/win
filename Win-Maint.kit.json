@@ -1,7 +1,7 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.05.3",
+  "version": "2026.12.05.4",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 569737, "sha256": "29e821e0fa0207f51db316bb98331d93a2395c2af19e87e901d2c618f5528013" }
+    { "name": "Win-Maint.ps1", "size": 574869, "sha256": "2b581b6998b0cebba5d23173f0d4105dfb550320ec2c7c86be69f776ac30ffec" }
   ]
 }
