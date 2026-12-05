@@ -269,7 +269,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.05.2'
+$ScriptVersion = '2026.12.05.3'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -341,6 +341,7 @@ $ReportStep = ''               # the step that is running
 $ReportData = @{}              # what the Report step collected
 $ReportCatalog = $null
 $ReportGuides = $null
+$ReportTones = $null
 $RunStamp = Get-Date -Format 'yyyy-MM-dd_HHmm'
 $RunLogFolder = Join-Path $WorkFolder ('Logs\' + $RunStamp)
 $PendingUndoFile = Join-Path $WorkFolder 'pending-undo.jsonl'
@@ -507,6 +508,7 @@ function Invoke-IntroTune {
 
 function Format-Size {
     param([double]$Bytes)
+    if ($Bytes -ge 1TB) { return ('{0:N2} TB' -f ($Bytes / 1TB)) }
     if ($Bytes -ge 1GB) { return ('{0:N2} GB' -f ($Bytes / 1GB)) }
     if ($Bytes -ge 1MB) { return ('{0:N1} MB' -f ($Bytes / 1MB)) }
     return ('{0:N0} KB' -f ($Bytes / 1KB))
@@ -2933,6 +2935,9 @@ $ReportRunOnceName = 'WinMaintReport'
 # Labels and descriptions. "[Name] title | description" starts a group of fields, "[#Name] ..."
 # a table; then one line per field or column: key | label | description.
 $ReportCatalogText = @'
+[Page] This page | The controls at the top of the report.
+Theme | Light and dark | Switches the whole report between light and dark colours. The browser remembers the choice for the next report. A printed report is always light.
+
 [Tiles] At a glance | The headline numbers of this run.
 Result | Result | How the run went overall: all good, finished with warnings, or needs attention.
 Duration | Duration | How long the whole run took, from start to the end of the last step.
@@ -3300,6 +3305,30 @@ Means | What it means | The problem in plain English.
 Todo | What to do | Steps to find the cause and fix it, safest first. Commands have a Copy button.
 Ask | Ask AI | Opens an AI assistant with a question about this problem already typed in. Computer and user names are taken out first, and nothing is sent until you click.
 Where | Where | The step of the run, or the part of the machine, the problem belongs to.
+[Severity] How serious | How serious a problem is. The colour and the mark are the same everywhere in the report.
+Critical | Critical | Needs attention now: something is failing, or data or the machine's safety is at risk.
+Error | Errors | Something went wrong and should be put right, but nothing is about to be lost.
+Warning | Warnings | Something to keep an eye on or tidy up; the machine works.
+Note | Notes | Worth knowing; nothing has to be done.
+[Charts] Charts | The charts of this report. Hold the mouse on a bar, a slice or a point for its figures.
+Severity | Problems by severity | How many of the problems are critical, errors, warnings and notes. The Problems section lists them.
+StepTime | Time per step | How long each step of the run took, in minutes. The mark in front of a step shows how it ended.
+FreeSpace | Free space by drive | How full each fixed drive was when the run ended. The bar is the used part: it turns yellow below 10% free and red below 5%.
+Drives | All drives | The fixed drives side by side on one scale, so that their sizes can be compared: the used part and the free part of each.
+Load | Load right now | How busy the processor and the memory were when the report was made. A bar turns yellow from 80% and red from 95%.
+Protection | Protection at a glance | The settings that protect this machine in one list: green is as it should be, yellow and red need a look, grey is switched off or not there.
+Services | Services | How many of the services Windows knows were running, how many were stopped, and how many of the stopped ones are set to start with Windows.
+Processes | Biggest processes | The programs that used the most memory when the report was made.
+Publishers | Programs by publisher | Who made the installed programs: the publishers with the most programs.
+UpdateMonths | Updates per month | How many updates were installed in each of the last twelve months, and how many failed. A month without a column had none.
+Timeline | Events over time | How many critical, error and warning events were written over time. A sudden rise shows when a problem started.
+TopSources | Sources with the most events | The programs and parts of Windows that wrote the most events, split by how serious the events are.
+ByLog | Events by log | Which event logs the events are in, split by how serious the events are.
+[#Timeline] The numbers behind the chart | The figures of the chart as a table: one row for each day, week or month that has events.
+Start | Period | The day, or the first day of the week or month, that the row counts.
+Critical | Critical | Critical events in the period.
+Error | Errors | Errors in the period.
+Warning | Warnings | Warnings in the period.
 '@
 
 # What problems mean and what to do about them. An entry starts with
@@ -4167,11 +4196,69 @@ This report has no specific advice for the event. Its source and ID identify it 
 > PS Get-WinEvent -FilterHashtable @{ LogName = 'System', 'Application'; Id = 0 } -MaxEvents 20 -ErrorAction SilentlyContinue | Format-Table TimeCreated, ProviderName, Id, LevelDisplayName -AutoSize
 '@
 
-# The order of the Machine section: groups of fields and tables from the catalog above
-$ReportSections = @('System', 'Windows', 'Processors', 'Memory', 'MemoryModules', 'Disks', 'Volumes', 'Graphics', 'Monitors',
-    'Network', 'Adapters', 'Security', 'Updates', 'Hotfixes', 'UpdateHistory', 'Power', 'Performance', 'Processes',
-    'Services', 'ServicesStopped', 'ServicesOther', 'Users', 'Profiles', 'Software', 'Startup', 'Tasks', 'Shares',
-    'Printers', 'Features', 'ProblemDevices', 'Drivers')
+# The Machine section: its groups (one tab each) and, in each, the parts in the order they are
+# shown. A part is a group of fields or a table of the catalog.
+$ReportGroups = @(
+    @{ Id = 'hardware'; Title = 'Hardware'; Tip = 'The machine itself: its maker and firmware, processors, memory, disks, screens and power, and the devices and drivers that did not come with Windows.'
+        Sections = @('System', 'Processors', 'Memory', 'MemoryModules', 'Disks', 'Volumes', 'Graphics', 'Monitors', 'Power', 'ProblemDevices', 'Drivers')
+    }
+    @{ Id = 'windows'; Title = 'Windows'; Tip = 'The installed Windows: its version and settings, where its updates come from, which updates are installed, and the features that are switched on.'
+        Sections = @('Windows', 'Updates', 'Hotfixes', 'UpdateHistory', 'Features')
+    }
+    @{ Id = 'security'; Title = 'Security and users'; Tip = 'The settings that protect this machine, the accounts stored on it and the profiles of the people who have signed in.'
+        Sections = @('Security', 'Users', 'Profiles')
+    }
+    @{ Id = 'network'; Title = 'Network'; Tip = 'How the machine is known on the network, its connections and addresses, and what it shares.'
+        Sections = @('Network', 'Adapters', 'Shares', 'Printers')
+    }
+    @{ Id = 'activity'; Title = 'Activity'; Tip = 'What the machine was doing when the report was made: its load, the biggest processes and the services.'
+        Sections = @('Performance', 'Processes', 'Services', 'ServicesStopped', 'ServicesOther')
+    }
+    @{ Id = 'software'; Title = 'Software'; Tip = 'The installed programs, what starts with Windows and the scheduled tasks that are not part of Windows.'
+        Sections = @('Software', 'Startup', 'Tasks')
+    }
+)
+
+# Which values are shown in colour. One line: the fields or columns it is for ('Group.Key', more
+# than one with commas), then rules 'tone=pattern' with ' | ' between them. The first rule whose
+# pattern (a regular expression) fits the value gives its tone: good (green), warn (yellow), bad
+# (red), info (blue) or mute (grey). The tones free and used draw a percentage as a small bar
+# that turns yellow and red as free space runs out, or as something fills up. A value that no
+# rule fits stays plain text.
+$ReportToneText = @'
+Steps.Status | good=^OK$ | warn=^Warning$ | bad=^Failed$ | mute=^Skipped$
+System.SecureBoot | good=^On$ | warn=^Off$
+System.Tpm | good=, ready$ | mute=^None | warn=.
+System.Virtual | info=^Yes | mute=^No$
+Windows.Activation | good=^Activated | bad=^Not activated | warn=.
+Windows.PendingRestart | good=^No$ | warn=^Yes
+Disks.Health | good=^Healthy$ | bad=^Unhealthy$ | warn=.
+Disks.Status, Graphics.Status | good=^OK$ | bad=Error|Lost|Fail|No Contact | warn=.
+Disks.Predicted, Volumes.Dirty | good=^No$ | bad=^Yes$
+Volumes.BitLocker | good=^On$ | warn=^Locked$ | mute=^Off$
+Adapters.Status | good=^Up$ | mute=.
+Security.Defender | good=^On(, real-time protection on)?$ | warn=^On, but | info=^Passive | bad=.
+Security.Tamper | good=^On$ | warn=^Off$
+Security.Firewall | bad=\boff\b | good=\bon\b
+Security.Uac | good=^On$ | bad=^Off$
+Security.RemoteDesktop | warn=without NLA | info=^Allowed | mute=.
+Security.BitLocker | good=^On$ | mute=^Off$
+Security.Smb1 | good=^Off$ | bad=^On$
+Security.Vbs | good=^Running | mute=.
+Security.AutoLogon | good=^Off$ | warn=.
+Updates.Repaired | info=^Yes$ | mute=^No$
+UpdateHistory.Result | good=^Succeeded$ | bad=^Failed | warn=.
+Power.Hibernate, Power.FastStartup | info=^On$ | mute=^Off$
+Users.Enabled, Profiles.Loaded, Printers.Default, Printers.Shared, ServicesStopped.OnDemand | info=^Yes$ | mute=^No$
+ServicesStopped.State | good=^Running$ | mute=.
+ServicesOther.State | good=^Running$ | mute=^Stopped$ | warn=.
+ServicesOther.Start | info=^Auto | mute=.
+Tasks.State | good=^(Ready|Running)$ | mute=^Disabled$ | warn=.
+Tasks.Result | good=^0x0$ | info=^0x4130 | warn=.
+Printers.Status | good=^(Ready|Printing|Warming up)$ | warn=.
+Volumes.FreePercent, DiskChange.FreePercent | free=.
+Disks.Wear, Processors.Load, Memory.InUse, Performance.Cpu, Performance.Memory | used=.
+'@
 
 # The AI assistants a problem can be put to. The question is added to the address when the
 # reader clicks, never before.
@@ -4189,7 +4276,8 @@ $ReportShells = @{
     ANY = @('PowerShell or CMD', 'Works in PowerShell, in a Command Prompt and in an SSH session to this computer. Open the window with "Run as administrator".')
 }
 
-# The icons, drawn once and used by name
+# The icons, drawn once and used by name: the six of a status, one for each part of the page,
+# and the moon and the sun of the light and dark button
 $ReportIcons = @'
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
 <symbol id="i-ok" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/><path d="M4.6 8.3l2.3 2.3 4.5-4.9" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -4198,180 +4286,332 @@ $ReportIcons = @'
 <symbol id="i-crit" viewBox="0 0 16 16"><path d="M5.1 1h5.8L15 5.1v5.8L10.9 15H5.1L1 10.9V5.1z"/><path d="M8 4.4v4.4" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.4" r="1.05" fill="#fff"/></symbol>
 <symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/><path d="M8 7.3v4.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="4.7" r="1.05" fill="#fff"/></symbol>
 <symbol id="i-skip" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7"/><path d="M4.9 8h6.2" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="g-sum" viewBox="0 0 16 16"><path d="M2 13.5V8.5h3v5zM6.5 13.5v-11h3v11zM11 13.5V6h3v7.5z" stroke="none"/></symbol>
+<symbol id="g-prob" viewBox="0 0 16 16"><path d="M8 1.9l6.6 11.7H1.4z" fill="none" stroke-width="1.6" stroke-linejoin="round"/><path d="M8 6.4v3.4" fill="none" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.7" r=".9" stroke="none"/></symbol>
+<symbol id="g-disk" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="none" stroke-width="1.6"/><path d="M8 8V1.8A6.2 6.2 0 0 1 14.2 8z" stroke="none"/></symbol>
+<symbol id="g-mach" viewBox="0 0 16 16"><rect x="1.8" y="2.5" width="12.4" height="8.4" rx="1.2" fill="none" stroke-width="1.6"/><path d="M5.3 13.7h5.4M8 11v2.6" fill="none" stroke-width="1.6" stroke-linecap="round"/></symbol>
+<symbol id="g-hist" viewBox="0 0 16 16"><path d="M1.5 9.2h2.8l1.9-5.4 3 8.6 1.9-5.2 1 2h2.4" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="g-log" viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6.5" fill="none" stroke-width="1.6" stroke-linecap="round"/></symbol>
+<symbol id="g-moon" viewBox="0 0 16 16"><path d="M14 8.5A6 6 0 1 1 7.5 2a4.7 4.7 0 0 0 6.5 6.5z" fill="none" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+<symbol id="g-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke-width="1.6"/><path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M3.2 12.8l1.1-1.1M11.7 4.3l1.1-1.1" fill="none" stroke-width="1.6" stroke-linecap="round"/></symbol>
 </svg>
 '@
 
 # No CSS variables and no grid, so that Internet Explorer 11 (still the browser of older servers)
-# shows the light page; the dark colours are a second set of rules.
+# shows the page. The page is 90% of the window wide at every window size (.wrap), with no
+# fixed or maximum width; the timeline grows with it, so its text and lines are drawn
+# smaller in a wide window (the min-width rules) to stay the size of the page's text.
+# Colours: each part of the page has its own (blue Summary, red
+# Problems, aqua Disk use, violet Machine, orange Event history, grey Log), the charts use the
+# six series colours f1 to f6 in that order, and green, yellow, orange and red are kept for
+# good, warning, error and critical. These are the light colours; the dark ones are
+# $ReportStyleDark.
 $ReportStyle = @'
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:#f3f4f6;color:#191919;font:14px/1.5 "Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif}
+body{margin:0;background:#eef1f6;color:#191919;font:14px/1.5 "Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif}
 a{color:#1b62b3}
 h1,h2,h3,h4{margin:0;font-weight:600}
 p{margin:0 0 10px}
-.wrap{max-width:1200px;margin:0 auto;padding:0 20px}
-.top{background:#14181f;color:#fff;padding:22px 0 20px}
-.top h1{font-size:24px}
-.top .sub{color:#b9c0cc;margin-top:4px}
+.wrap{width:90%;margin:0 auto}
+.top{background:#17478c;background:linear-gradient(115deg,#0f2038 0%,#17478c 58%,#257de0 100%);color:#fff;padding:24px 0 22px}
+.top h1{font-size:25px}
+.top .sub{color:#d5e3f7;margin-top:4px}
 .top .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between}
-.badge{display:inline-block;border-radius:999px;padding:7px 16px 7px 12px;font-weight:600;font-size:15px;background:#fff;color:#191919;margin-top:6px}
+.badge{display:inline-block;border-radius:999px;padding:8px 18px 8px 13px;font-weight:600;font-size:15px;background:#fff;color:#191919;margin-top:6px;box-shadow:0 2px 8px rgba(0,0,0,.25)}
 .badge .ico{width:18px;height:18px;margin-right:7px}
-.bar{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #e1e3e6}
+.b-crit{background:#fdeaea;color:#8f1d1e}.b-warn{background:#fff3d1;color:#6b4700}.b-ok{background:#e2f6e5;color:#006c10}
+.top .rt{display:flex;flex-wrap:wrap;align-items:center}
+.top .thm{display:none;margin:6px 0 0 12px;padding:8px 13px;border-radius:10px;border:1px solid #7d9bc7;border-color:rgba(255,255,255,.35);background:#2b5596;background:rgba(255,255,255,.12);color:#fff;font-size:14px;font-weight:600;white-space:nowrap}
+.top .thm:hover{border-color:#fff;background:#3766ab;background:rgba(255,255,255,.22)}
+.thm .ico{width:15px;height:15px;margin-right:7px;fill:none;stroke:#fff}
+.thm .sun,.dark .thm .moon{display:none}
+.dark .thm .sun{display:inline}
+.bar{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #dfe3ea;box-shadow:0 1px 4px rgba(20,30,50,.07)}
 .bar .wrap{display:flex;flex-wrap:wrap;align-items:center}
-.bar a{display:block;padding:11px 14px 9px;color:#191919;text-decoration:none;font-weight:600;border-bottom:2px solid transparent}
-.bar a:hover{border-bottom-color:#257de0}
-.bar .n{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:10px;background:#ececec;font-size:12px;text-align:center}
+.bar a{display:block;padding:11px 14px 7px;color:#191919;text-decoration:none;font-weight:600;border-bottom:4px solid #9aa3b2}
+.bar a:hover{background:#f1f4f9}
+.bar .n-sum{border-bottom-color:#257de0}.bar .n-prob{border-bottom-color:#dc3c3d}.bar .n-disk{border-bottom-color:#00b894}.bar .n-mach{border-bottom-color:#6a4ce2}.bar .n-hist{border-bottom-color:#f47230}.bar .n-log{border-bottom-color:#7a8494}
+.bar .n{display:inline-block;min-width:20px;padding:0 6px;margin-left:6px;border-radius:10px;background:#e6e9ee;font-size:12px;text-align:center}
 .bar .n.hot{background:#dc3c3d;color:#fff}
 .bar .sp{flex:1 1 auto}
-button{font:inherit;font-size:13px;cursor:pointer;border:1px solid #c9ccd1;background:#fff;color:#191919;border-radius:6px;padding:4px 10px;margin-left:6px}
-button:hover{border-color:#257de0}
-.card{background:#fff;border:1px solid #e1e3e6;border-radius:10px;padding:20px 22px;margin:18px 0;scroll-margin-top:54px}
-.card>h2{font-size:19px;margin-bottom:2px}
-.card>h2 .tools{float:right}
-.lead{color:#666;margin:0 0 14px}
-h3{font-size:15px;margin:20px 0 6px}
+button{font:inherit;font-size:13px;cursor:pointer;border:1px solid #c5cbd6;background:#fff;color:#191919;border-radius:6px;padding:4px 10px;margin-left:6px}
+button:hover{border-color:#257de0;background:#f1f6fd}
+.card{background:#fff;border:1px solid #dfe3ea;border-top:4px solid #9aa3b2;border-radius:10px;padding:18px 22px 20px;margin:18px 0;scroll-margin-top:54px;box-shadow:0 1px 3px rgba(20,30,50,.05)}
+.k-sum{border-top-color:#257de0}.k-prob{border-top-color:#dc3c3d}.k-prob.none{border-top-color:#0aac23}.k-disk{border-top-color:#00b894}.k-mach{border-top-color:#6a4ce2}.k-hist{border-top-color:#f47230}.k-log{border-top-color:#7a8494}
+.card>h2{font-size:20px;margin-bottom:4px;display:flex;flex-wrap:wrap;align-items:center}
+.card>h2 .tools{margin-left:auto}
+.chip{display:inline-block;flex:0 0 auto;width:30px;height:30px;border-radius:8px;margin-right:10px;background:#7a8494;text-align:center}
+.chip svg{width:18px;height:18px;margin-top:6px;fill:#fff;stroke:#fff}
+.k-sum .chip{background:#257de0}.k-prob .chip{background:#dc3c3d}.k-prob.none .chip{background:#0aac23}.k-disk .chip{background:#00a082}.k-mach .chip{background:#6a4ce2}.k-hist .chip{background:#e8611f}
+.lead{color:#5f6672;margin:0 0 14px}
+h3{font-size:15px;margin:22px 0 8px;padding-left:10px;border-left:4px solid #9aa3b2}
+.k-sum h3{border-left-color:#257de0}.k-disk h3{border-left-color:#00b894}.k-mach h3{border-left-color:#6a4ce2}.k-hist h3{border-left-color:#f47230}
 h3[title],h4[title],h3[data-tip],h4[data-tip]{cursor:help}
 .tiles{display:flex;flex-wrap:wrap;margin:0 -6px}
-.tile{flex:1 1 128px;margin:6px;padding:12px 14px;border:1px solid #e1e3e6;border-radius:8px;min-width:128px;cursor:help}
-.tile:first-child{flex:1.6 1 196px}
-.tile .k{color:#666;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
-.tile .v{font-size:21px;font-weight:600;margin-top:2px}
-.tile .s{color:#666;font-size:12.5px}
+.tile{flex:1 1 118px;margin:6px;padding:12px 14px 12px 15px;border:1px solid #dfe3ea;border-left:5px solid #9aa3b2;border-radius:8px;min-width:150px;cursor:help;background:#f8f9fb}
+.tile.wide{flex:1.6 1 176px;min-width:210px}
+.tile .k{color:#5f6672;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+.tile .v{font-size:22px;font-weight:600;margin-top:2px}
+.tile .s{color:#5f6672;font-size:12.5px}
+.tile.sm .v{font-size:15.5px;line-height:1.35;margin-top:4px}
+.o-ok{border-left-color:#0aac23;background:#f1faf2}.o-warn{border-left-color:#fbb315;background:#fffaeb}.o-bad{border-left-color:#f18a59;background:#fef4ee}.o-crit{border-left-color:#dc3c3d;background:#fdf1f1}
+.o-info{border-left-color:#257de0;background:#f1f6fd}.o-aqua{border-left-color:#00b894;background:#effaf7}.o-violet{border-left-color:#6a4ce2;background:#f4f2fd}.o-orange{border-left-color:#f47230;background:#fef4ee}
 .ico{width:16px;height:16px;vertical-align:-3px;fill:currentColor;margin-right:5px}
 .tile .v .ico{width:19px;height:19px}
-.c-ok{color:#0aac23}.c-warn{color:#fbb315}.c-bad{color:#f18a59}.c-crit{color:#dc3c3d}.c-info{color:#257de0}.c-skip{color:#9c9c9c}
+.c-ok{color:#0aac23}.c-warn{color:#fbb315}.c-bad{color:#f18a59}.c-crit{color:#dc3c3d}.c-info{color:#257de0}.c-skip{color:#9aa3b2}
 .st{color:#191919;white-space:nowrap}
+.grid{display:flex;flex-wrap:wrap;margin:10px -8px 4px}
+.pan{flex:1 1 330px;min-width:270px;margin:8px;padding:14px 16px 12px;border:1px solid #dfe3ea;border-radius:10px;background:#fff}
+.pan.w2{flex:2.2 1 560px}
+.pan.w3{flex:1 1 100%}
+.pan>h4{font-size:14px;margin:0 0 2px;display:block}
+.pan .cap{color:#5f6672;font-size:12.5px;margin:0 0 10px}
+.bl{margin:0}
+.br{display:flex;flex-wrap:wrap;align-items:baseline;margin:0 -6px;padding:4px 6px 5px;border-radius:5px}
+.br:hover{background:#f1f4f9}
+.bn{flex:1 1 50%;min-width:0;padding-right:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt{order:3;flex:0 0 100%;height:10px;display:flex;margin-top:3px}
+.bt.m{border-radius:5px;overflow:hidden;background:#d9e7fa}
+.bt.m.low{background:#fdebbd}.bt.m.full{background:#f8d3d3}
+.bf{display:block;flex:0 0 auto;height:100%;min-width:2px;background:#257de0}
+.bf+.bf{margin-left:2px}
+.bf:last-child{border-radius:0 4px 4px 0}
+.bt.m .bf{border-radius:0}
+.bt.m.low .bf{background:#e89f00}.bt.m.full .bf{background:#dc3c3d}
+.bv{flex:0 0 auto;margin-left:auto;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
+.f1,.s1{background:#257de0;fill:#257de0}.f2,.s2{background:#f47230;fill:#f47230}.f3,.s3{background:#00b894;fill:#00b894}.f4,.s4{background:#f2a600;fill:#f2a600}.f5,.s5{background:#ee7fac;fill:#ee7fac}.f6,.s6{background:#008a17;fill:#008a17}
+.fo,.so{background:#8f96a3;fill:#8f96a3}.fn,.sn{background:#d3d8e0;fill:#d3d8e0}
+.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}.fe4,.e4{background:#257de0;fill:#257de0}
+.sq{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+.key{color:#5f6672;font-size:12.5px;margin:8px 0 2px}
+.key span{margin-right:16px;white-space:nowrap}
+.ck{display:flex;align-items:center;padding:4px 0;border-bottom:1px solid #edf0f4;cursor:help}
+.ck:last-child{border-bottom:0}
+.cks{display:flex;flex-wrap:wrap;margin:0 -12px}
+.cks .ck{flex:0 0 auto;width:calc(33.333% - 24px);margin:0 12px}
+.cks .ck:last-child{border-bottom:1px solid #edf0f4}
+.ck .cn{flex:0 0 46%;color:#5f6672;padding-right:10px}
+.pill{display:inline-block;padding:1px 10px 1px 8px;border-radius:10px;font-size:12.5px;font-weight:600;background:#e9ecf1;color:#454c59}
+.pill:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;background:#8f96a3;vertical-align:1px}
+.p-good{background:#e2f6e5;color:#006c10}.p-good:before{background:#0aac23}
+.p-warn{background:#fff3d1;color:#6b4700}.p-warn:before{background:#e89f00}
+.p-bad{background:#fde6e6;color:#a01c1d}.p-bad:before{background:#dc3c3d}
+.p-ser{background:#fdeadf;color:#96390f}.p-ser:before{background:#f18a59}
+.p-info{background:#e3effd;color:#0f4a96}.p-info:before{background:#257de0}
+.p-mute{background:#e9ecf1;color:#5f6672}
 .scroll{overflow-x:auto}
 table.t{border-collapse:collapse;width:100%;font-size:13.5px}
-.t th{text-align:left;font-weight:600;color:#666;border-bottom:1px solid #d9d9d9;padding:6px 12px 6px 0;white-space:nowrap;cursor:help}
-.t td{border-bottom:1px solid #efefef;padding:6px 12px 6px 0;vertical-align:top;word-break:break-word}
-.t .num{text-align:right;white-space:nowrap}
+.t th{text-align:left;font-weight:600;color:#3d4450;background:#eef1f6;border-bottom:2px solid #d3d8e0;padding:7px 12px 7px 10px;white-space:nowrap;cursor:help}
+.t td{border-bottom:1px solid #e9edf2;padding:6px 12px 6px 10px;vertical-align:top;word-break:break-word}
+.t tr.alt td{background:#f7f9fb}
+.t tbody tr:hover td{background:#eaf2fd}
+.t .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.k-sum .t th{background:#e6f0fc;border-bottom-color:#b5d0f3}.k-disk .t th{background:#e0f5f0;border-bottom-color:#a3ddcf}.k-mach .t th{background:#eeebfc;border-bottom-color:#cbc1f4}.k-hist .t th{background:#fdeee6;border-bottom-color:#f5c7ad}
+.t th.srt{cursor:pointer}
+.t th.srt:after{content:"\2195";color:#a0a8b5;margin-left:5px;font-weight:400}
+.t th.up:after{content:"\25B2";color:#257de0;font-size:10px}
+.t th.dn:after{content:"\25BC";color:#257de0;font-size:10px}
+.t tr.grp td{background:#eef1f6;font-weight:600;cursor:pointer;border-bottom:1px solid #d3d8e0}
+.t tr.grp:hover td{background:#e4e9f1}
+.grp .tw{display:inline-block;width:16px;color:#7a8494}
+.grp .n{display:inline-block;min-width:22px;padding:0 7px;margin-left:8px;border-radius:10px;background:#fff;border:1px solid #d3d8e0;font-size:12px;text-align:center}
+.grp .gb{display:inline-block;width:120px;height:8px;border-radius:4px;background:#d9e7fa;vertical-align:middle;margin-left:10px;text-align:left}
+.grp .gb span{display:block;height:8px;border-radius:4px;background:#257de0;min-width:2px}
+.grp .gs{font-weight:400;color:#5f6672;margin-left:12px}
+.tb{display:flex;flex-wrap:wrap;align-items:center;margin:8px 0 6px}
+.tb label{color:#5f6672;font-size:13px;margin:0 6px 0 14px}
+.tb .cnt{color:#5f6672;font-size:12.5px;margin-left:12px}
+.flt,.sel{font:inherit;font-size:13px;padding:5px 9px;border:1px solid #c5cbd6;border-radius:6px;background:#fff;color:#191919;max-width:100%}
+.flt{width:250px}
 dl.f{display:flex;flex-wrap:wrap;margin:0 -8px}
-dl.f>div{flex:1 1 320px;max-width:50%;padding:6px 8px;border-bottom:1px solid #efefef;display:flex;cursor:help}
-dl.f dt{flex:0 0 40%;color:#666;padding-right:10px}
+dl.f>div{flex:0 0 auto;width:33.333%;box-sizing:border-box;padding:6px 8px;border-bottom:1px solid #edf0f4;display:flex;cursor:help}
+dl.f dt{flex:0 0 40%;color:#5f6672;padding-right:10px}
 dl.f dd{margin:0;flex:1 1 60%;min-width:0;word-break:break-word;font-weight:500}
 .nd details,.nd summary{display:block}
 .nd details:not([open])>:not(summary){display:none}
-.nd summary:before{content:"\25B8";display:inline-block;width:15px;color:#9c9c9c}
+.nd summary:before{content:"\25B8";display:inline-block;width:15px;color:#9aa3b2}
 .nd details[open]>summary:before{content:"\25BE"}
-details.d{border-top:1px solid #e7e7e7;padding:8px 0}
+details.d{border-top:1px solid #e3e7ee;padding:8px 0}
 details.d>summary{cursor:pointer;font-weight:600;padding:4px 0}
-details.d>summary .n{color:#666;font-weight:400;margin-left:6px}
-.flt{font:inherit;font-size:13px;padding:5px 9px;border:1px solid #c9ccd1;border-radius:6px;margin:8px 0;width:270px;max-width:100%;background:#fff;color:#191919}
-.none{color:#666}
+details.d>summary .n{color:#5f6672;font-weight:400;margin-left:6px}
+.tabs{display:flex;flex-wrap:wrap;margin:8px 0 6px;border-bottom:2px solid #dcd6f7}
+.tabs a{padding:8px 15px;margin:0 3px -2px 0;border:1px solid transparent;border-bottom:2px solid transparent;border-radius:8px 8px 0 0;text-decoration:none;color:#3d4450;font-weight:600;cursor:pointer}
+.tabs a:hover{background:#f4f2fd}
+.tabs a.on{background:#eeebfc;border-color:#cbc1f4;border-bottom-color:#6a4ce2;color:#191919}
+.tabp>.gh{font-size:17px;border:0;padding:0;margin:18px 0 2px;color:#4a2fb8}
+.none{color:#5f6672}
 .allgood{font-size:15px;font-weight:600}
 .allgood .ico{width:20px;height:20px;vertical-align:-4px}
-.pc{border:1px solid #e1e3e6;border-left:5px solid #9c9c9c;border-radius:8px;padding:14px 16px;margin:12px 0}
-.pc.v-crit{border-left-color:#dc3c3d}.pc.v-bad{border-left-color:#f18a59}.pc.v-warn{border-left-color:#fbb315}.pc.v-info{border-left-color:#257de0}
+.pc{border:1px solid #dfe3ea;border-left:6px solid #9aa3b2;border-radius:8px;padding:13px 16px;margin:12px 0;background:#f8f9fb}
+.pc.v-crit{border-left-color:#dc3c3d;background:#fdf3f3}.pc.v-bad{border-left-color:#f18a59;background:#fef6f1}.pc.v-warn{border-left-color:#fbb315;background:#fffaec}.pc.v-info{border-left-color:#257de0;background:#f3f8fe}
 .pc>summary{cursor:pointer;font-size:16px;font-weight:600}
-.pc>summary .where{display:block;font-weight:400;margin:2px 0 0 17px}
+.pc>summary .where{display:block;font-weight:400;margin:3px 0 0 17px}
 .pc[open]>summary{margin-bottom:6px}
-.where{color:#666;font-size:12.5px}
-.pc h4,.body h4{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#666;margin:12px 0 4px;display:inline-block}
+.where{color:#5f6672;font-size:12.5px}
+.where .pill{margin-right:8px}
+.pc h4,.body h4{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#5f6672;margin:12px 0 4px;display:inline-block}
 .pc h4:after,.body h4:after{content:"";display:block}
-.msg{display:block;white-space:pre-wrap;word-break:break-word;background:#f6f7f9;border-radius:6px;padding:8px 10px;font:12.5px/1.45 Consolas,"Cascadia Mono",Menlo,monospace;margin:0;max-height:260px;overflow:auto}
+.msg{display:block;white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e3e7ee;border-radius:6px;padding:8px 10px;font:12.5px/1.45 Consolas,"Cascadia Mono",Menlo,monospace;margin:0;max-height:260px;overflow:auto}
 .means{margin:0}
 .todo{margin:0;padding-left:20px}
 .todo li{margin:6px 0}
-.cmd{display:flex;align-items:stretch;margin:6px 0;border:1px solid #d5d9df;border-radius:6px;overflow:hidden;background:#f6f7f9}
-.cmd .sh{flex:0 0 auto;padding:6px 9px;font-size:11.5px;font-weight:600;background:#e6e9ee;color:#333;cursor:help;white-space:nowrap}
+.cmd{display:flex;align-items:stretch;margin:6px 0;border:1px solid #d3d8e0;border-radius:6px;overflow:hidden;background:#fff}
+.cmd .sh{flex:0 0 auto;padding:6px 9px;font-size:11.5px;font-weight:600;background:#e3effd;color:#0f4a96;cursor:help;white-space:nowrap}
 .cmd code{flex:1 1 auto;min-width:0;padding:6px 10px;font:12.5px/1.45 Consolas,"Cascadia Mono",Menlo,monospace;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
-.cmd .copy{flex:0 0 auto;border:0;border-left:1px solid #d5d9df;border-radius:0;margin:0;background:#fff}
-.ai{margin-top:12px;padding-top:10px;border-top:1px dashed #d9d9d9}
+.cmd .copy{flex:0 0 auto;border:0;border-left:1px solid #d3d8e0;border-radius:0;margin:0;background:#f7f9fb}
+.ai{margin-top:12px;padding-top:10px;border-top:1px dashed #d3d8e0}
 .ail{font-weight:600;margin-right:8px;cursor:help}
-.ai a{display:inline-block;margin:3px 6px 3px 0;padding:3px 11px;border:1px solid #c9ccd1;border-radius:999px;text-decoration:none;color:#191919;font-size:13px}
-.ai a:hover{border-color:#257de0}
-.prompt{display:none;white-space:pre-wrap;word-break:break-word;background:#f6f7f9;border-radius:6px;padding:8px 10px;margin:8px 0 0;font:12.5px/1.45 Consolas,"Cascadia Mono",Menlo,monospace}
-.hint{color:#666;font-size:12.5px;margin:10px 0 0}
-.vol{border-top:1px solid #e7e7e7;padding:16px 0 6px}
+.ai a{display:inline-block;margin:3px 6px 3px 0;padding:3px 11px;border:1px solid #c5cbd6;border-radius:999px;text-decoration:none;color:#191919;font-size:13px;background:#fff}
+.ai a:hover{border-color:#257de0;background:#f1f6fd}
+.ai a.web{border-style:dashed}
+.prompt{display:none;white-space:pre-wrap;word-break:break-word;background:#fff;border:1px solid #e3e7ee;border-radius:6px;padding:8px 10px;margin:8px 0 0;font:12.5px/1.45 Consolas,"Cascadia Mono",Menlo,monospace}
+.hint{color:#5f6672;font-size:12.5px;margin:10px 0 0}
+.vol{border-top:1px solid #e3e7ee;padding:16px 0 6px}
 .vol.first{border-top:0;padding-top:4px}
 .vol>h3{margin:0 0 8px;font-size:16px}
-.meter{height:12px;border-radius:6px;background:#e7e7e7;overflow:hidden;max-width:560px}
+.meter{height:12px;border-radius:6px;background:#d9e7fa;overflow:hidden;max-width:560px}
 .meter span{display:block;height:100%;background:#257de0}
-.meter.low span{background:#fbb315}.meter.full span{background:#dc3c3d}
-.mt{color:#666;margin:6px 0 0}
+.meter.low{background:#fdebbd}.meter.low span{background:#e89f00}
+.meter.full{background:#f8d3d3}.meter.full span{background:#dc3c3d}
+.mt{color:#5f6672;margin:6px 0 0}
 .mt b{color:#191919}
+.big{font-size:26px;font-weight:600;line-height:1.2}
+.big small{font-size:13px;font-weight:400;color:#5f6672;margin-left:6px}
 .pie{display:flex;flex-wrap:wrap;align-items:flex-start;margin-top:14px}
 .ring{flex:0 0 230px;margin:0 28px 10px 0}
-.leg{flex:1 1 440px;min-width:0}
+.ring.sm{flex:0 0 150px;margin:0 18px 6px 0}
+.leg{flex:1 1 200px;min-width:0}
 .sl{stroke:#fff;stroke-width:2}
-.s1{fill:#257de0}.s2{fill:#f47230}.s3{fill:#00b894}.s4{fill:#f2a600}.s5{fill:#ee7fac}.s6{fill:#008a17}.so{fill:#8f8f8f}.sn{fill:#cfcfcf}
 .sw{width:11px;height:11px;margin-right:7px;vertical-align:-1px}
-.ct{font-size:12.5px;fill:#666}.cv{font-size:19px;font-weight:600;fill:#191919}
-.barc{display:inline-block;width:110px;height:8px;border-radius:4px;background:#e7e7e7;vertical-align:middle;margin-left:10px;text-align:left}
+.ct{font-size:12.5px;fill:#5f6672}.cv{font-size:19px;font-weight:600;fill:#191919}
+.barc{display:inline-block;width:110px;height:8px;border-radius:4px;background:#d9e7fa;vertical-align:middle;margin-left:10px;text-align:left}
 .barc span{display:block;height:8px;border-radius:4px;background:#257de0;min-width:2px}
-.e1{fill:#dc3c3d}.e2{fill:#f18a59}.e3{fill:#fbb315}
-.gr{stroke:#e7e7e7;stroke-width:1}.ax{font-size:11px;fill:#666}.hit{fill:#fff;fill-opacity:0}
-.tl{width:100%;height:auto;max-width:1000px;display:block}
-.key{color:#666;font-size:12.5px;margin:2px 0 12px}
-.key span{margin-right:16px;white-space:nowrap}
-.chips{margin:12px 0 4px}
+.k-disk .barc{background:#cdeee6}.k-disk .barc span{background:#00a082}
+.barc.low{background:#fdebbd}.barc.low span{background:#e89f00}.barc.full{background:#f8d3d3}.barc.full span{background:#dc3c3d}
+.a1{fill:#dc3c3d;fill-opacity:.32}.a2{fill:#f18a59;fill-opacity:.32}.a3{fill:#fbb315;fill-opacity:.32}
+.ln{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.n1{stroke:#dc3c3d}.n2{stroke:#f18a59}.n3{stroke:#fbb315}
+.gr{stroke:#e7e9ee;stroke-width:1}.bs{stroke:#c2c7d0;stroke-width:1}.ax{font-size:11px;fill:#5f6672}
+.hit{fill:#17478c;fill-opacity:0}.hit:hover{fill-opacity:.08}
+.svgw{position:relative;height:0;overflow:hidden}
+.svgw>svg{position:absolute;left:0;top:0;width:100%;height:100%}
+.tl,.col{display:block}
+.colw{max-width:560px}
+.chips{margin:12px 0 6px;display:flex;flex-wrap:wrap;align-items:center}
 .chips label{margin-right:14px;white-space:nowrap}
+.chips .gap{margin-left:14px;color:#5f6672;font-size:13px}
 .evh,.ev>summary{display:flex;align-items:baseline}
-.evh{font-weight:600;color:#666;font-size:13px;border-bottom:1px solid #d9d9d9;padding:6px 0}
+.evh{font-weight:600;color:#3d4450;font-size:13px;background:#fdeee6;border-bottom:2px solid #f5c7ad;padding:7px 0 7px 4px}
 .evh span{cursor:help}
-.ev{border-bottom:1px solid #efefef}
+.ev{border-bottom:1px solid #e9edf2;border-left:4px solid #9aa3b2}
+.ev.l1{border-left-color:#dc3c3d}.ev.l2{border-left-color:#f18a59}.ev.l3{border-left-color:#fbb315}
 .ev>summary{cursor:pointer;padding:7px 0;list-style:none}
 .ev>summary::-webkit-details-marker{display:none}
-.ev>summary:hover{background:#f6f7f9}
-.ev>summary .x1:before{content:"\25B8";display:inline-block;width:15px;color:#9c9c9c}
+.ev>summary:hover{background:#fef6f1}
+.ev>summary .x1:before{content:"\25B8";display:inline-block;width:15px;color:#9aa3b2}
 .ev[open]>summary .x1:before{content:"\25BE"}
 .nd .ev>summary:before{content:none}
 .evh .x1{padding-left:15px}
-.ev[open]>summary{font-weight:600}
-.x1{flex:0 0 116px}.x2{flex:0 0 132px}.x3{flex:0 0 62px;text-align:right;padding-right:16px}.x4{flex:0 0 250px;word-break:break-word;padding-right:12px}.x5{flex:0 0 60px}.x6{flex:1 1 auto;min-width:0;word-break:break-word}
-.ev .body{padding:2px 0 16px 116px}
+.ev[open]>summary{font-weight:600;background:#fef6f1}
+.x1{flex:0 0 116px}.x2{flex:0 0 132px}.x3{flex:0 0 62px;text-align:right;padding-right:16px}.x4{flex:0 0 250px;word-wrap:break-word;word-break:break-word;padding-right:12px}.x5{flex:0 0 60px}.x6{flex:1 1 0%;min-width:0;word-wrap:break-word;word-break:break-word}
+.ev .body{padding:2px 8px 16px 116px}
 pre.log{margin:6px 0 0;padding:10px 12px;background:#14181f;color:#c8ccd4;border-radius:8px;font:12.5px/1.5 Consolas,"Cascadia Mono",Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:520px;overflow:auto}
 .l-warn{color:#f2c94c}.l-bad{color:#ff6b68}.l-good{color:#6ccb5f}.l-head{color:#4fc1ff}.l-dim{color:#8b93a1}.l-strong{color:#fff;font-weight:600}.l-what{color:#4fc1ff}
 .l-box{display:block;border-left:3px solid #8b93a1;padding-left:10px;margin:5px 0}
 .l-box.l-warn{border-left-color:#f2c94c}.l-box.l-bad{border-left-color:#ff6b68}.l-box.l-good{border-left-color:#6ccb5f}
-.notes{color:#666;font-size:13px}
-.foot{color:#666;font-size:12.5px;padding:6px 0 50px}
-#tip{position:fixed;z-index:50;display:none;max-width:340px;background:#14181f;color:#fff;padding:8px 10px;border-radius:6px;font-size:12.5px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none}
-@media (max-width:760px){.x4{flex-basis:130px}.x2{flex-basis:96px}.ev .body{padding-left:0}dl.f>div{max-width:100%}dl.f dt{flex-basis:46%}}
-@media (prefers-color-scheme:dark){
-body{background:#101010;color:#efefef}
-a{color:#6fb1f5}
-.bar,.card,button,.flt,.cmd .copy{background:#191919;color:#efefef}
-.bar,.card,.tile,.pc,details.d,.vol,.ai{border-color:#333}
-.pc.v-crit{border-left-color:#dc3c3d}.pc.v-bad{border-left-color:#f18a59}.pc.v-warn{border-left-color:#fbb315}.pc.v-info{border-left-color:#338ced}
-.bar a,.st,.mt b,.ai a{color:#efefef}
-.bar .n{background:#333}
-button,.flt,.ai a{border-color:#4a4a4a}
-.lead,.tile .k,.tile .s,.t th,dl.f dt,.where,.pc h4,.body h4,.mt,.evh,details.d>summary .n,.foot,.notes,.hint,.none,.key{color:#9c9c9c}
-.t th,.evh{border-bottom-color:#444}
-.t td,dl.f>div,.ev{border-bottom-color:#2a2a2a}
-.msg,.cmd,.prompt,.ev>summary:hover{background:#222;border-color:#3a3a3a}
-.cmd .sh{background:#2e2e2e;color:#ddd}
-.cmd .copy{border-left-color:#3a3a3a}
-.badge{background:#fff;color:#191919}
-.meter,.barc{background:#333}
-.sl{stroke:#191919}
-.s1{fill:#338ced}.s2{fill:#e76624}.s3{fill:#00a888}.s4{fill:#d28e05}.s5{fill:#e24d8b}.s6{fill:#0aac23}.so{fill:#7d7d7d}.sn{fill:#454545}
-.cv{fill:#efefef}.ct,.ax{fill:#9c9c9c}.gr{stroke:#333}
-.barc span,.meter span{background:#338ced}
-.meter.low span{background:#fbb315}.meter.full span{background:#dc3c3d}
-.c-info{color:#338ced}
-.hit{fill:#191919}
-}
+.notes{color:#5f6672;font-size:13px}
+.foot{color:#5f6672;font-size:12.5px;padding:6px 0 50px}
+#tip{position:fixed;z-index:50;display:none;max-width:340px;background:#14181f;color:#fff;padding:8px 10px;border-radius:6px;font-size:12.5px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;white-space:pre-line}
+@media (max-width:1040px){dl.f>div{width:50%}.cks .ck{width:calc(50% - 24px)}}
+@media (max-width:760px){.x4{flex-basis:130px}.x2{flex-basis:96px}.ev .body{padding-left:8px}dl.f>div{width:100%}dl.f dt{flex-basis:46%}.cks .ck{width:calc(100% - 24px)}}
+@media (min-width:1500px){.tl .ax{font-size:9px}.tl .ln{stroke-width:1.6}}
+@media (min-width:1900px){.tl .ax{font-size:7.5px}.tl .ln{stroke-width:1.3}.tl .gr,.tl .bs{stroke-width:.7}dl.f>div{width:25%}.cks .ck{width:calc(25% - 24px)}}
+@media (min-width:2400px){.tl .ax{font-size:6px}.tl .ln{stroke-width:1}.tl .gr,.tl .bs{stroke-width:.5}}
+@media (min-width:3100px){.tl .ax{font-size:4.6px}.tl .ln{stroke-width:.8}.tl .gr,.tl .bs{stroke-width:.4}}
 @media print{
-.bar,button,.flt,.ai,.chips,#tip{display:none!important}
+.bar,button,.flt,.sel,.tb,.ai,.chips,.tabs,#tip{display:none!important}
+.wrap{width:auto}
 body{background:#fff}
-.card{border:0;padding:0;margin:0 0 22px}
+.card{border:0;border-top:3px solid #9aa3b2;border-radius:0;box-shadow:none;padding:10px 0 0;margin:0 0 22px}
+.tabp{display:block!important}
+.pan{break-inside:avoid}
 pre.log,.msg{max-height:none;overflow:visible}
 }
 '@
 
+# The dark colours: a second style sheet. It is in the page with the media "not all" and the
+# Dark mode button at the top right sets that to "screen", so a report opens light and always
+# prints light. A rule here weighs what the light rule it replaces weighs, and comes after it.
+$ReportStyleDark = @'
+html{color-scheme:dark}
+body{background:#0e1014;color:#efefef}
+a{color:#6fb1f5}
+.bar,.card,.pan,button,.flt,.sel,.cmd,.cmd .copy,.msg,.prompt,.ai a{background:#191919;color:#efefef}
+.bar,.card,.pan,.tile,.pc,details.d,.vol,.ai,.ck,.cks .ck:last-child,.msg,.prompt,.cmd{border-color:#2e323a}
+.card{border-top-color:#7a8494}
+.k-sum{border-top-color:#338ced}.k-prob{border-top-color:#dc3c3d}.k-prob.none{border-top-color:#0aac23}.k-disk{border-top-color:#00a888}.k-mach{border-top-color:#9887ef}.k-hist{border-top-color:#e76624}.k-log{border-top-color:#7a8494}
+.bar a,.st,.mt b,.tabs a.on{color:#efefef}
+.bar a:hover,.br:hover,button:hover,.ai a:hover{background:#22262d}
+.bar .n{background:#333842}
+button,.flt,.sel,.ai a{border-color:#4a505c}
+.lead,.tile .k,.tile .s,dl.f dt,.where,.pc h4,.body h4,.mt,details.d>summary .n,.foot,.notes,.hint,.none,.key,.pan .cap,.ck .cn,.tb label,.tb .cnt,.grp .gs,.big small,.chips .gap{color:#9ca3af}
+.tile{background:#1d2026}
+.o-ok{background:#132418}.o-warn{background:#2b230c}.o-bad{background:#2e1d12}.o-crit{background:#2e1516}.o-info{background:#131f30}.o-aqua{background:#0f2622}.o-violet{background:#1c1830}.o-orange{background:#2e1d12}
+.t th{color:#c8ced8;background:#22262d;border-bottom-color:#3a404b}
+.t td,dl.f>div,.ev{border-bottom-color:#272b32}
+.t tr.alt td{background:#1d2026}
+.t tbody tr:hover td{background:#1c2a3e}
+.k-sum .t th{background:#15263d;border-bottom-color:#274a7a}.k-disk .t th{background:#10302a;border-bottom-color:#1d5a4d}.k-mach .t th{background:#221d3d;border-bottom-color:#3d3470}.k-hist .t th{background:#3a2416;border-bottom-color:#6b3d1e}
+.t tr.grp td{background:#22262d;border-bottom-color:#3a404b}
+.t tr.grp:hover td{background:#2a2f38}
+.grp .n{background:#191919;border-color:#3a404b}
+.pill{background:#2a2e35;color:#b9c0cc}
+.p-mute{background:#2a2e35;color:#9ca3af}
+.p-good{background:#12351a;color:#7fdc8a}.p-warn{background:#3d2f08;color:#f6cf6a}.p-bad{background:#431a1b;color:#ff9d9d}.p-ser{background:#45230f;color:#ffb68f}.p-info{background:#132c4c;color:#8cc0f8}
+.b-crit{background:#fdeaea;color:#8f1d1e}.b-warn{background:#fff3d1;color:#6b4700}.b-ok{background:#e2f6e5;color:#006c10}
+.pc{background:#1d2026}
+.pc.v-crit{background:#2a1617}.pc.v-bad{background:#2b1d14}.pc.v-warn{background:#2a230e}.pc.v-info{background:#141f2e}
+.cmd .sh{background:#132c4c;color:#8cc0f8}
+.cmd .copy{border-left-color:#2e323a;background:#22262d}
+.tabs{border-bottom-color:#3d3470}
+.tabs a{color:#c8ced8}
+.tabs a:hover{background:#1c1830}
+.tabs a.on{background:#221d3d;border-color:#3d3470;border-bottom-color:#9887ef}
+.tabp>.gh{color:#b3a6f5}
+.meter,.barc,.bt.m,.grp .gb{background:#1c3558}
+.meter.low,.bt.m.low{background:#3d2f08}.meter.full,.bt.m.full{background:#431a1b}
+.k-disk .barc{background:#10302a}.k-disk .barc span{background:#00a888}
+.barc.low{background:#3d2f08}.barc.low span{background:#fbb315}.barc.full{background:#431a1b}.barc.full span{background:#dc3c3d}
+.sl{stroke:#191919}
+.bf,.barc span,.meter span,.grp .gb span{background:#338ced}
+.f1,.s1,.fe4,.e4{background:#338ced;fill:#338ced}.f2,.s2{background:#e76624;fill:#e76624}.f3,.s3{background:#00a888;fill:#00a888}.f4,.s4{background:#d28e05;fill:#d28e05}.f5,.s5{background:#e24d8b;fill:#e24d8b}.f6,.s6{background:#0aac23;fill:#0aac23}
+.fo,.so{background:#7d8492;fill:#7d8492}.fn,.sn{background:#3f444e;fill:#3f444e}
+.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}
+.bt.m.low .bf,.meter.low span{background:#fbb315}.bt.m.full .bf,.meter.full span{background:#dc3c3d}
+.cv{fill:#efefef}.ct,.ax{fill:#9ca3af}.gr{stroke:#2e323a}.bs{stroke:#474d58}
+.c-info{color:#338ced}
+.hit{fill:#fff}
+.evh{color:#c8ced8;background:#3a2416;border-bottom-color:#6b3d1e}
+.ev>summary:hover,.ev[open]>summary{background:#2b1d14}
+.chip{background:#7a8494}
+.k-sum .chip{background:#257de0}.k-mach .chip{background:#6a4ce2}
+'@
+
 # ES5 only. Without scripts the page still reads: the browser's own tooltips, the commands as
-# text and every section open or openable; the Copy and Ask AI buttons need scripts.
+# text, every table and chart, and every section open or openable. Scripts add the tooltips,
+# the Copy and Ask AI buttons, the tabs of the Machine section and, for every table, sorting
+# by a column, grouping by a column and the filter box, and the Dark mode button.
 $ReportScriptText = @'
 (function () {
   var d = document;
-  var cfg = window.WM || { sys: 'Windows', scrub: [] };
+  var cfg = window.WM || { sys: 'Windows', scrub: [], dec: '.' };
   function each(l, f) { for (var i = 0; i < l.length; i++) { f(l[i], i); } }
   function has(e, c) { return !!e && e.nodeType === 1 && (' ' + (e.getAttribute('class') || '') + ' ').indexOf(' ' + c + ' ') > -1; }
   function up(e, c) { while (e && e.nodeType === 1) { if (has(e, c)) { return e; } e = e.parentNode; } return null; }
+  function tag(e, n) { while (e && e.nodeType === 1) { if (e.tagName === n) { return e; } e = e.parentNode; } return null; }
+  function txt(e) { return e ? (e.textContent || '').replace(/^\s+|\s+$/g, '') : ''; }
+  function mk(name, cls, text) { var e = d.createElement(name); if (cls) { e.className = cls; } if (text) { e.appendChild(d.createTextNode(text)); } return e; }
   // Internet Explorer has no <details>: there the class "nd" on the page and the "open"
   // attribute do its work, and a click on a heading opens and closes its part
   var nd = !('open' in d.createElement('details'));
@@ -4380,6 +4620,29 @@ $ReportScriptText = @'
     if (!nd) { x.open = on; }
     else if (on) { x.setAttribute('open', 'open'); }
     else { x.removeAttribute('open'); }
+  }
+
+  // Light and dark. A report opens light. The button at the top right switches the second
+  // style sheet (the dark colours) on and off, and the browser keeps the choice under the
+  // name David's other reports use. The line in the page's head has already applied a kept
+  // choice, so a dark page does not flash white first. Where a browser keeps nothing for a
+  // file (Internet Explorer), the button still works until the page is closed.
+  var thm = d.getElementById('theme'), sheet = d.getElementById('wm-dark');
+  function theme(on) {
+    var h = d.documentElement;
+    h.className = (' ' + h.className + ' ').replace(' dark ', ' ').replace(/^\s+|\s+$/g, '') + (on ? ' dark' : '');
+    sheet.media = on ? 'screen' : 'not all';
+    thm.setAttribute('aria-pressed', on ? 'true' : 'false');
+    thm.getElementsByTagName('span')[0].firstChild.nodeValue = on ? 'Light mode' : 'Dark mode';
+  }
+  if (thm && sheet) {
+    theme(has(d.documentElement, 'dark'));
+    thm.style.display = 'inline-block';
+    thm.onclick = function () {
+      var on = !has(d.documentElement, 'dark');
+      theme(on);
+      try { window.localStorage.setItem('hit-report-theme', on ? 'dark' : 'light'); } catch (x) { }
+    };
   }
 
   each(d.querySelectorAll('[title]'), function (e) { e.setAttribute('data-tip', e.getAttribute('title')); e.removeAttribute('title'); });
@@ -4393,6 +4656,7 @@ $ReportScriptText = @'
       var t = e.getAttribute('data-tip');
       if (t) { return t; }
       if (e.tagName === 'TD') {
+        if (has(e.parentNode, 'grp')) { return 'A group of rows. Click to fold or unfold it.'; }
         var table = e.parentNode.parentNode.parentNode;
         if (has(table, 't')) {
           var h = table.querySelectorAll('thead th')[e.cellIndex];
@@ -4455,28 +4719,166 @@ $ReportScriptText = @'
     }
     if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(s).then(done, old); } else { old(); }
   }
-  d.addEventListener('click', function (ev) {
-    var b = ev.target, c;
-    if (nd) {
-      c = b;
-      while (c && c.nodeType === 1 && c.tagName !== 'SUMMARY') { c = c.parentNode; }
-      if (c && c.nodeType === 1) { setOpen(c.parentNode, !c.parentNode.hasAttribute('open')); }
-    }
-    if (has(b, 'copy')) { copyText(up(b, 'cmd').querySelector('code').textContent, b); }
-    else if (has(b, 'copyp')) { copyText(question(up(b, 'case')), b); }
-    else if (has(b, 'showp')) {
-      c = up(b, 'case');
-      var p = up(b, 'ai').querySelector('.prompt');
-      if (p.style.display === 'block') { p.style.display = 'none'; b.textContent = 'Show the question'; }
-      else { p.textContent = question(c); p.style.display = 'block'; b.textContent = 'Hide the question'; }
-    }
-    else if (has(b, 'aib')) { b.href = b.getAttribute('data-u') + encodeURIComponent(question(up(b, 'case'))); }
-    else if (has(b, 'xall')) {
-      var on = b.getAttribute('data-open') === '1';
-      each((up(b, 'card') || d).querySelectorAll('details'), function (x) { setOpen(x, on); });
-    }
-  });
 
+  // --- Tables: sort by a column, group by a column, show only the rows that hold a text
+  var UNIT = { KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776 };
+  function num(s) {
+    // "1,234.5 GB" is a number of bytes, "12%" is 12, "0x1F" is 31; null for anything else
+    if (!s) { return null; }
+    if (/^0x[0-9a-f]+$/i.test(s)) { return parseInt(s, 16); }
+    var m = /^([+-]?[\d.,\u00a0\u202f ']*\d)\s*([A-Za-z%]*)/.exec(s);
+    if (!m) { return null; }
+    var n = m[1].replace(/[\u00a0\u202f ']/g, '');
+    if (cfg.dec === ',') { n = n.replace(/\./g, '').replace(',', '.'); } else { n = n.replace(/,/g, ''); }
+    var v = parseFloat(n);
+    if (isNaN(v)) { return null; }
+    return UNIT[m[2]] ? v * UNIT[m[2]] : v;
+  }
+  function size(b) {
+    var u = 'KB', v = b / 1024, f = 0;
+    if (b >= UNIT.TB) { u = 'TB'; v = b / UNIT.TB; f = 2; }
+    else if (b >= UNIT.GB) { u = 'GB'; v = b / UNIT.GB; f = 2; }
+    else if (b >= UNIT.MB) { u = 'MB'; v = b / UNIT.MB; f = 1; }
+    var s = v.toFixed(f);
+    return (cfg.dec === ',' ? s.replace('.', ',') : s) + ' ' + u;
+  }
+  function natural(a, b) {
+    // Text with numbers in it, the way a person sorts it: "Program 2" before "Program 10"
+    var x = String(a).toLowerCase().match(/\d+|\D+/g) || [], y = String(b).toLowerCase().match(/\d+|\D+/g) || [];
+    for (var i = 0; i < x.length && i < y.length; i++) {
+      if (x[i] !== y[i]) {
+        var p = parseInt(x[i], 10), q = parseInt(y[i], 10);
+        if (!isNaN(p) && !isNaN(q)) { if (p !== q) { return p - q; } }
+        else { return x[i] < y[i] ? -1 : 1; }
+      }
+    }
+    return x.length - y.length;
+  }
+  var tables = {};
+  function draw(st) {
+    var rows = st.rows.slice(0), c = st.sort, g = st.group, q = st.q, body = st.body, shown = 0, hidden = [];
+    function val(r, i) { return txt(r.cells[i]); }
+    rows.sort(function (a, b) {
+      var r = 0;
+      if (c > -1) {
+        if (st.numc[c]) {
+          var p = num(val(a, c)), s = num(val(b, c));
+          r = (p === null ? -1e300 : p) - (s === null ? -1e300 : s);
+        }
+        else { r = natural(val(a, c), val(b, c)); }
+        r *= st.dir;
+      }
+      return r || a._i - b._i;
+    });
+    each(body.querySelectorAll('tr.grp'), function (x) { body.removeChild(x); });
+    var frag = d.createDocumentFragment();
+    function fits(r) { return !q || r.textContent.toLowerCase().indexOf(q) > -1; }
+    if (g < 0) {
+      each(rows, function (r) {
+        var ok = fits(r);
+        r.style.display = ok ? '' : 'none';
+        if (ok) { r.className = (shown % 2) ? 'alt' : ''; shown++; }
+        frag.appendChild(r);
+      });
+    }
+    else {
+      var keys = [], map = {};
+      each(rows, function (r) {
+        if (!fits(r)) { hidden.push(r); return; }
+        var k = val(r, g) || '(empty)';
+        if (!map['$' + k]) { map['$' + k] = []; keys.push(k); }
+        map['$' + k].push(r);
+        shown++;
+      });
+      keys.sort(function (a, b) { return map['$' + b].length - map['$' + a].length || natural(a, b); });
+      var most = keys.length ? map['$' + keys[0]].length : 1;
+      each(keys, function (k) {
+        var list = map['$' + k], shut = !!st.shut['$' + k];
+        var tr = mk('tr', 'grp'), td = mk('td');
+        tr.setAttribute('data-g', k);
+        td.colSpan = st.numc.length;
+        td.appendChild(mk('span', 'tw', shut ? '\u25B8' : '\u25BE'));
+        td.appendChild(d.createTextNode(k));
+        td.appendChild(mk('span', 'n', String(list.length)));
+        var gb = mk('span', 'gb'), fill = mk('span');
+        fill.style.width = Math.max(2, Math.round(100 * list.length / most)) + '%';
+        gb.appendChild(fill);
+        td.appendChild(gb);
+        var sums = [];
+        each(st.bytes, function (yes, i) {
+          if (!yes) { return; }
+          var s = 0, any = false, v;
+          each(list, function (r) { v = num(val(r, i)); if (v !== null && !isNaN(v)) { s += v; any = true; } });
+          if (any) { sums.push(st.names[i] + ': ' + size(s)); }
+        });
+        if (sums.length) { td.appendChild(mk('span', 'gs', sums.join(', '))); }
+        tr.appendChild(td);
+        frag.appendChild(tr);
+        each(list, function (r, n) { r.style.display = shut ? 'none' : ''; r.className = (n % 2) ? 'alt' : ''; frag.appendChild(r); });
+      });
+      each(hidden, function (r) { r.style.display = 'none'; frag.appendChild(r); });
+    }
+    body.appendChild(frag);
+    each(st.heads, function (h, i) {
+      var cls = (h.className || '').replace(/ ?\b(up|dn)\b/g, '');
+      if (i === c) { cls += st.dir > 0 ? ' up' : ' dn'; }
+      h.className = cls;
+    });
+    if (st.cnt) { st.cnt.textContent = (shown === st.rows.length ? shown + ' rows' : shown + ' of ' + st.rows.length + ' rows') + (g > -1 ? ' in ' + keys.length + ' groups' : ''); }
+  }
+  function setup(t) {
+    if (!t.id || !t.tHead || !t.tHead.rows.length || !t.tBodies.length) { return; }
+    var heads = t.tHead.rows[0].cells, body = t.tBodies[0];
+    var st = { t: t, body: body, heads: heads, rows: [], sort: -1, dir: 1, group: -1, q: '', shut: {}, numc: [], bytes: [], names: [], cnt: null };
+    each(body.rows, function (r, i) { r._i = i; st.rows.push(r); });
+    if (st.rows.length < 2) { return; }
+    each(heads, function (h, i) {
+      st.numc[i] = has(h, 'num');
+      st.names[i] = txt(h);
+      st.bytes[i] = false;
+      if (st.numc[i]) { each(st.rows, function (r) { if (/\d\s*(KB|MB|GB|TB)$/.test(txt(r.cells[i]))) { st.bytes[i] = true; } }); }
+      h.className += ' srt';
+      var old = h.getAttribute('data-tip');
+      h.setAttribute('data-tip', (old ? old + '\n' : '') + 'Click to sort by this column; click again for the other direction.');
+    });
+    tables[t.id] = st;
+    var bar = d.getElementById('bar-' + t.id);
+    if (!bar) { return; }
+    var choices = [];
+    each(heads, function (h, i) {
+      if (st.numc[i]) { return; }
+      var seen = {}, n = 0;
+      each(st.rows, function (r) { var v = '$' + txt(r.cells[i]); if (!seen[v]) { seen[v] = 1; n++; } });
+      if (n > 1 && n <= Math.max(2, st.rows.length * 0.6)) { choices.push(i); }
+    });
+    if (choices.length && st.rows.length >= 4) {
+      var label = mk('label', '', 'Group by'), sel = mk('select', 'sel');
+      sel.id = 'gs-' + t.id;
+      label.htmlFor = sel.id;
+      sel.setAttribute('data-t', t.id);
+      sel.setAttribute('data-tip', 'Puts the rows that share a value in this column together, with how many there are. Click a group to fold it.');
+      var none = mk('option', '', '(nothing)');
+      none.value = '-1';
+      sel.appendChild(none);
+      each(choices, function (i) { var o = mk('option', '', st.names[i]); o.value = String(i); sel.appendChild(o); });
+      bar.appendChild(label);
+      bar.appendChild(sel);
+    }
+    st.cnt = mk('span', 'cnt', st.rows.length + ' rows');
+    bar.appendChild(st.cnt);
+  }
+  each(d.querySelectorAll('table.t'), setup);
+
+  // --- The Machine section: one group at a time
+  var mach = d.getElementById('machine');
+  function tab(id) {
+    if (!mach) { return; }
+    each(mach.querySelectorAll('.tabp'), function (p) { p.style.display = (id === 'all' || p.id === id) ? '' : 'none'; });
+    each(mach.querySelectorAll('.tabs a'), function (a) { a.className = a.getAttribute('data-tab') === id ? 'on' : ''; });
+  }
+  if (mach && mach.querySelector('.tabs a')) { tab(mach.querySelector('.tabs a').getAttribute('data-tab')); }
+
+  // --- The event list: which levels, which text, in which order
   function filterEvents() {
     var box = d.getElementById('evq'), q = box ? box.value.toLowerCase() : '', on = {}, n = 0;
     each(d.querySelectorAll('.evl'), function (c) { on[c.value] = c.checked; });
@@ -4488,16 +4890,75 @@ $ReportScriptText = @'
     var count = d.getElementById('evn');
     if (count) { count.textContent = n; }
   }
+  function sortEvents(how) {
+    var box = d.getElementById('evlist'), list = [];
+    if (!box) { return; }
+    each(box.querySelectorAll('details.ev'), function (e, i) { if (e._i === undefined) { e._i = i; } list.push(e); });
+    list.sort(function (a, b) {
+      var r = 0;
+      if (how === 'new') { r = natural(b.getAttribute('data-d') || '', a.getAttribute('data-d') || ''); }
+      else if (how === 'cnt') { r = (+b.getAttribute('data-n')) - (+a.getAttribute('data-n')); }
+      else if (how === 'src') { r = natural(a.getAttribute('data-s') || '', b.getAttribute('data-s') || ''); }
+      else { r = (+a.getAttribute('data-l')) - (+b.getAttribute('data-l')) || natural(b.getAttribute('data-d') || '', a.getAttribute('data-d') || ''); }
+      return r || a._i - b._i;
+    });
+    each(list, function (e) { box.appendChild(e); });
+  }
+
+  d.addEventListener('click', function (ev) {
+    var b = ev.target, c;
+    if (nd) {
+      c = tag(b, 'SUMMARY');
+      if (c) { setOpen(c.parentNode, !c.parentNode.hasAttribute('open')); }
+    }
+    var a = tag(b, 'A'), head = tag(b, 'TH'), row = tag(b, 'TR'), st;
+    if (a && a.getAttribute('data-tab')) { ev.preventDefault(); tab(a.getAttribute('data-tab')); return; }
+    if (head && has(head, 'srt')) {
+      st = tables[(tag(head, 'TABLE') || {}).id];
+      if (st) {
+        if (st.sort === head.cellIndex) { st.dir = -st.dir; } else { st.sort = head.cellIndex; st.dir = 1; }
+        draw(st);
+      }
+      return;
+    }
+    if (row && has(row, 'grp')) {
+      st = tables[(tag(row, 'TABLE') || {}).id];
+      if (st) { var k = '$' + row.getAttribute('data-g'); st.shut[k] = !st.shut[k]; draw(st); }
+      return;
+    }
+    if (has(b, 'copy')) { copyText(up(b, 'cmd').querySelector('code').textContent, b); }
+    else if (has(b, 'copyp')) { copyText(question(up(b, 'case')), b); }
+    else if (has(b, 'showp')) {
+      c = up(b, 'case');
+      var p = up(b, 'ai').querySelector('.prompt');
+      if (p.style.display === 'block') { p.style.display = 'none'; b.textContent = 'Show the question'; }
+      else { p.textContent = question(c); p.style.display = 'block'; b.textContent = 'Hide the question'; }
+    }
+    else if (has(b, 'aib')) { b.href = b.getAttribute('data-u') + encodeURIComponent(question(up(b, 'case'))); }
+    else if (has(b, 'xall')) {
+      var on = b.getAttribute('data-open') === '1', card = up(b, 'card');
+      if (on && !card) { tab('all'); }
+      each((card || d).querySelectorAll('details'), function (x) { setOpen(x, on); });
+    }
+  });
   d.addEventListener('input', function (ev) {
     var b = ev.target;
     if (b.id === 'evq') { filterEvents(); }
     else if (has(b, 'flt')) {
-      var q = b.value.toLowerCase(), t = d.getElementById(b.getAttribute('data-t'));
-      if (t && t.tBodies.length) { each(t.tBodies[0].rows, function (r) { r.style.display = (!q || r.textContent.toLowerCase().indexOf(q) > -1) ? '' : 'none'; }); }
+      var st = tables[b.getAttribute('data-t')];
+      if (st) { st.q = b.value.toLowerCase(); draw(st); }
     }
   });
-  d.addEventListener('change', function (ev) { if (has(ev.target, 'evl')) { filterEvents(); } });
-  window.addEventListener('beforeprint', function () { each(d.querySelectorAll('details'), function (x) { setOpen(x, true); }); });
+  d.addEventListener('change', function (ev) {
+    var b = ev.target;
+    if (has(b, 'evl')) { filterEvents(); }
+    else if (b.id === 'evs') { sortEvents(b.value); }
+    else if (has(b, 'sel')) {
+      var st = tables[b.getAttribute('data-t')];
+      if (st) { st.group = parseInt(b.value, 10); st.shut = {}; draw(st); }
+    }
+  });
+  window.addEventListener('beforeprint', function () { tab('all'); each(d.querySelectorAll('details'), function (x) { setOpen(x, true); }); });
 })();
 '@
 
@@ -4660,6 +5121,83 @@ function Get-ReportLabel {
     return @{ Label = $Key; Tip = 'No description has been written for this field yet.' }
 }
 
+function ConvertFrom-ReportTone {
+    # Parses $ReportToneText: 'Group.Key' -> the rules for that field or column (Tone and
+    # Pattern), in the order they were written. Pure.
+    param([string]$Text)
+    $tones = @{}
+    foreach ($raw in ($Text -split "`r?`n")) {
+        $line = $raw.Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $parts = @($line -split '\s+\|\s+')
+        if ($parts.Count -lt 2) { continue }
+        $rules = New-Object System.Collections.Generic.List[object]
+        for ($i = 1; $i -lt $parts.Count; $i++) {
+            $at = $parts[$i].IndexOf('=')
+            if ($at -lt 1) { continue }
+            $rule = @{ Tone = $parts[$i].Substring(0, $at).Trim(); Pattern = $parts[$i].Substring($at + 1).Trim() }
+            $rules.Add($rule)
+        }
+        foreach ($name in ($parts[0] -split ',')) {
+            if ($name.Trim()) { $tones[$name.Trim()] = $rules.ToArray() }
+        }
+    }
+    return $tones
+}
+
+function Get-ReportTone {
+    # The colour a value gets: good, warn, bad, info or mute, or free or used for a value that
+    # is drawn as a small bar; '' for a value that stays plain text. Pure.
+    param($Tones, [string]$Section, [string]$Key, $Value)
+    if (-not $Tones) { return '' }
+    $text = ([string]$Value).Trim()
+    if (-not $text) { return '' }
+    $rules = $Tones[$Section + '.' + $Key]
+    if (-not $rules) { return '' }
+    foreach ($rule in $rules) {
+        if ($text -match $rule.Pattern) { return [string]$rule.Tone }
+    }
+    return ''
+}
+
+function ConvertFrom-ReportNumber {
+    # The number in a value as the report shows it: '16.00 GB' is a number of bytes, '41%' is
+    # 41, '3,104' is 3104; $null for text that does not start with a number. It is read the
+    # way this system writes numbers, which is how the value was written. Pure.
+    param($Text)
+    $match = [regex]::Match(([string]$Text).Trim(), '^([+-]?[\d.,\u00A0\u202F'' ]*\d)\s*(KB|MB|GB|TB)?')
+    if (-not $match.Success) { return $null }
+    $value = 0.0
+    $style = [Globalization.NumberStyles]::Float -bor [Globalization.NumberStyles]::AllowThousands
+    if (-not [double]::TryParse($match.Groups[1].Value, $style, [Globalization.CultureInfo]::CurrentCulture, [ref]$value)) { return $null }
+    switch ($match.Groups[2].Value) {
+        'KB' { $value *= 1KB }
+        'MB' { $value *= 1MB }
+        'GB' { $value *= 1GB }
+        'TB' { $value *= 1TB }
+    }
+    return $value
+}
+
+function ConvertTo-ReportValueHtml {
+    # One value of a field or a table cell as HTML: plain text, or in the colour its meaning
+    # gives it (see $ReportToneText): a coloured label, or a number with a small bar. Pure.
+    param($Report, [string]$Section, [string]$Key, $Value)
+    $tone = Get-ReportTone $Report.Tones $Section $Key $Value
+    if (-not $tone) { return (ConvertTo-HtmlText $Value) }
+    if ($tone -in 'free', 'used') {
+        $number = ConvertFrom-ReportNumber $Value
+        if ($null -eq $number) { return (ConvertTo-HtmlText $Value) }
+        $share = [Math]::Max(0.0, [Math]::Min(100.0, [double]$number))
+        $state = ''
+        if ($tone -eq 'free') { if ($share -lt 5) { $state = ' full' } elseif ($share -lt 10) { $state = ' low' } }
+        elseif ($share -ge 95) { $state = ' full' }
+        elseif ($share -ge 80) { $state = ' low' }
+        return ('{0}<span class="barc{1}"><span style="width:{2}%"></span></span>' -f (ConvertTo-HtmlText $Value), $state, (Format-Invariant $share '0.#'))
+    }
+    return ('<span class="pill p-{0}">{1}</span>' -f $tone, (ConvertTo-HtmlText $Value))
+}
+
 function ConvertTo-ReportFieldHtml {
     # A group of fields: label and value, each with its description as the tooltip
     param($Report, [string]$Section, $Values)
@@ -4674,15 +5212,18 @@ function ConvertTo-ReportFieldHtml {
         $value = $Values[$key]
         if ($null -eq $value -or ([string]$value).Trim() -eq '') { continue }
         $label = Get-ReportLabel $Report $Section $key
-        [void]$html.Append(('<div title="{0}"><dt>{1}</dt><dd>{2}</dd></div>' -f (ConvertTo-HtmlText $label.Tip), (ConvertTo-HtmlText $label.Label), (ConvertTo-HtmlText $value)))
+        [void]$html.Append(('<div title="{0}"><dt>{1}</dt><dd>{2}</dd></div>' -f (ConvertTo-HtmlText $label.Tip), (ConvertTo-HtmlText $label.Label), (ConvertTo-ReportValueHtml $Report $Section $key $value)))
     }
     if ($html.Length -eq 0) { return '' }
     return '<dl class="f">' + $html.ToString() + '</dl>'
 }
 
 function ConvertTo-ReportTableHtml {
-    # A table: every column heading with its description as the tooltip. Long tables get a
-    # filter box and start closed.
+    # A table: every column heading with its description as the tooltip, every other row
+    # shaded, and the values that say how something is in their colour. Long tables start
+    # closed. A table of four rows or more gets a bar above it: the page's script puts the
+    # "Group by" list there, and a table of more than eight rows has its filter box in it.
+    # Sorting by a column is the script's work too, for every table.
     param($Report, [string]$Table, [object[]]$Rows, [switch]$Plain, [string]$Id = '')
     $rows = @($Rows | Where-Object { $_ })
     if ($rows.Count -eq 0) { return '' }
@@ -4702,19 +5243,28 @@ function ConvertTo-ReportTableHtml {
     foreach ($row in $rows) { foreach ($key in @($row.Keys)) { if (-not $keys.Contains([string]$key) -and -not ([string]$key).StartsWith('_')) {
                 if (-not $catalog.ContainsKey($Table) -or -not $catalog[$Table].Fields.ContainsKey([string]$key)) { $keys.Add([string]$key) }
             } } }
-    # A column of numbers and sizes is set to the right
+    # A column of numbers and sizes is set to the right. A version or an address ('10.0.26100.1')
+    # is made of digits and dots too, and is not a number: its groups are not all three digits.
     $numeric = @{}
     foreach ($key in $keys) {
         $values = @($rows | ForEach-Object { [string]$_[$key] } | Where-Object { $_.Trim() -ne '' })
-        $numeric[$key] = ($values.Count -gt 0 -and @($values | Where-Object { $_ -notmatch '^[+-]?[\d.,]+(\s?(%|KB|MB|GB|TB|MHz|GHz|Mbps|Gbps|min|h|C))?$' }).Count -eq 0)
+        $other = @($values | Where-Object {
+                $_ -notmatch '^[+-]?[\d.,]+(\s?(%|KB|MB|GB|TB|MHz|GHz|Mbps|Gbps|min|h|C))?$' -or
+                ($_ -match '^\d+(\.\d+){2,}$' -and $_ -notmatch '^\d{1,3}(\.\d{3})+$')
+            })
+        $numeric[$key] = ($values.Count -gt 0 -and $other.Count -eq 0)
     }
     if (-not $Id) { $Id = 'tb-' + $Table }
     $html = New-Object Text.StringBuilder
     if (-not $Plain) {
         $open = if ($rows.Count -le 8) { ' open="open"' } else { '' }
         [void]$html.Append(('<details class="d"{0}><summary title="{1}">{2}<span class="n">({3})</span></summary>' -f $open, (ConvertTo-HtmlText $tip), (ConvertTo-HtmlText $title), $rows.Count))
-        if ($rows.Count -gt 12) {
-            [void]$html.Append(('<input class="flt" type="search" data-t="{0}" placeholder="Filter these {1} rows" title="Type to show only the rows that contain the text." />' -f $Id, $rows.Count))
+        if ($rows.Count -ge 4) {
+            [void]$html.Append(('<div class="tb" id="bar-{0}">' -f $Id))
+            if ($rows.Count -gt 8) {
+                [void]$html.Append(('<input class="flt" type="search" data-t="{0}" placeholder="Filter these {1} rows" title="Type to show only the rows that contain the text." />' -f $Id, $rows.Count))
+            }
+            [void]$html.Append('</div>')
         }
     }
     [void]$html.Append(('<div class="scroll"><table class="t" id="{0}"><thead><tr>' -f $Id))
@@ -4724,11 +5274,13 @@ function ConvertTo-ReportTableHtml {
         [void]$html.Append(('<th{0} title="{1}">{2}</th>' -f $class, (ConvertTo-HtmlText $label.Tip), (ConvertTo-HtmlText $label.Label)))
     }
     [void]$html.Append('</tr></thead><tbody>')
+    $number = 0
     foreach ($row in $rows) {
-        [void]$html.Append('<tr>')
+        [void]$html.Append($(if ($number % 2) { '<tr class="alt">' } else { '<tr>' }))
+        $number++
         foreach ($key in $keys) {
             $class = if ($numeric[$key]) { ' class="num"' } else { '' }
-            $cell = if ($row.Contains('_html_' + $key)) { [string]$row['_html_' + $key] } else { ConvertTo-HtmlText $row[$key] }
+            $cell = if ($row.Contains('_html_' + $key)) { [string]$row['_html_' + $key] } else { ConvertTo-ReportValueHtml $Report $Table $key $row[$key] }
             [void]$html.Append(('<td{0}>{1}</td>' -f $class, $cell))
         }
         [void]$html.Append('</tr>')
@@ -4736,6 +5288,75 @@ function ConvertTo-ReportTableHtml {
     [void]$html.Append('</tbody></table></div>')
     if (-not $Plain) { [void]$html.Append('</details>') }
     return $html.ToString()
+}
+
+function ConvertTo-BarListHtml {
+    # Horizontal bars as plain HTML: one row per item with its name, its bar and its figure.
+    # -Item: Name, Value (a number, or one number per part of a stacked bar), Text (the figure
+    # as it is shown), and if wanted Tip, Mark (HTML in front of the name), Class (the colour
+    # of this one bar) and Tone ('low' or 'full', for a meter). -Series names the parts of a
+    # stacked bar, which gives the chart its legend, and -Class their colours. -Max is the
+    # value of a full bar: the biggest item if it is not given. -Meter draws every bar on a
+    # track, as a share of -Max. Pure.
+    param([object[]]$Item, [string[]]$Series = @(), [string[]]$Class = @('f1'), [double]$Max = 0, [switch]$Meter)
+    $items = @($Item | Where-Object { $_ })
+    if ($items.Count -eq 0) { return '' }
+    if ($Max -le 0) {
+        foreach ($entry in $items) {
+            $sum = 0.0
+            foreach ($part in @($entry.Value)) { $sum += [Math]::Max(0.0, [double]$part) }
+            if ($sum -gt $Max) { $Max = $sum }
+        }
+    }
+    if ($Max -le 0) { $Max = 1 }
+    # A bar that is not on a track leaves room for the gaps between its parts
+    $room = if ($Meter) { 1.0 } else { 0.96 }
+    $html = New-Object Text.StringBuilder
+    [void]$html.Append('<div class="bl">')
+    foreach ($entry in $items) {
+        $parts = @($entry.Value)
+        $name = [string]$entry.Name
+        $text = [string]$entry.Text
+        $tip = if ($entry.Tip) { [string]$entry.Tip } else { ('{0}: {1}' -f $name, $text) }
+        $track = 'bt'
+        if ($Meter) {
+            $track = 'bt m'
+            if ($entry.Tone) { $track += ' ' + [string]$entry.Tone }
+        }
+        [void]$html.Append(('<div class="br" title="{0}"><span class="bn">{1}{2}</span><span class="{3}">' -f (ConvertTo-HtmlText $tip), [string]$entry.Mark, (ConvertTo-HtmlText $name), $track))
+        for ($i = 0; $i -lt $parts.Count; $i++) {
+            $value = [Math]::Max(0.0, [double]$parts[$i])
+            if ($value -le 0) { continue }
+            $width = [Math]::Max(0.6, [Math]::Min(100.0, 100.0 * $value / $Max)) * $room
+            $colour = ''
+            if (-not $Meter) {
+                $colour = if ($entry.Class) { ' ' + [string]$entry.Class } else { ' ' + $Class[[Math]::Min($i, $Class.Count - 1)] }
+            }
+            [void]$html.Append(('<span class="bf{0}" style="width:{1}%"></span>' -f $colour, (Format-Invariant $width '0.#')))
+        }
+        [void]$html.Append(('</span><span class="bv">{0}</span></div>' -f (ConvertTo-HtmlText $text)))
+    }
+    [void]$html.Append('</div>')
+    if ($Series.Count -ge 2) {
+        [void]$html.Append('<p class="key">')
+        for ($i = 0; $i -lt $Series.Count; $i++) {
+            [void]$html.Append(('<span><i class="sq {0}"></i>{1}</span>' -f $Class[[Math]::Min($i, $Class.Count - 1)], (ConvertTo-HtmlText $Series[$i])))
+        }
+        [void]$html.Append('</p>')
+    }
+    return $html.ToString()
+}
+
+function ConvertTo-ReportPanelHtml {
+    # One chart of the page in its frame: a heading with its description as the tooltip, a
+    # line that says what the chart shows, and the chart. -Size 'w2' is a wide frame and 'w3'
+    # one that takes the whole width. '' when there is nothing to show. Pure.
+    param([string]$Title, [string]$Tip, [string]$Caption = '', [string]$Body, [string]$Size = '')
+    if (-not $Body) { return '' }
+    $class = if ($Size) { 'pan ' + $Size } else { 'pan' }
+    $html = '<div class="{0}"><h4 title="{1}">{2}</h4>' -f $class, (ConvertTo-HtmlText $Tip), (ConvertTo-HtmlText $Title)
+    if ($Caption) { $html += '<p class="cap">{0}</p>' -f (ConvertTo-HtmlText $Caption) }
+    return $html + $Body + '</div>'
 }
 
 function Get-PieSlice {
@@ -4767,8 +5388,9 @@ function Get-PieSlice {
 
 function ConvertTo-PieSvg {
     # A ring chart of slices (Name, Value, Class, Share), clockwise from 12 o'clock, with two
-    # lines of text in the middle. Each slice says what it is when the mouse is on it. Pure.
-    param([object[]]$Slice, [string]$Top = '', [string]$Bottom = '', [int]$Size = 220)
+    # lines of text in the middle. Each slice says what it is when the mouse is on it: its
+    # size, or with -Count how many it stands for. Pure.
+    param([object[]]$Slice, [string]$Top = '', [string]$Bottom = '', [int]$Size = 220, [switch]$Count)
     $items = @($Slice | Where-Object { $_ -and [double]$_.Value -gt 0 })
     $total = 0.0
     foreach ($item in $items) { $total += [double]$item.Value }
@@ -4793,7 +5415,8 @@ function ConvertTo-PieSvg {
             $outer, $inner
         ) | ForEach-Object { Format-Invariant $_ }
         $path = 'M{0} {1}A{8} {8} 0 {10} 1 {2} {3}L{4} {5}A{9} {9} 0 {10} 0 {6} {7}Z' -f (@($points) + @($large))
-        $label = '{0}: {1} ({2:P1})' -f $item.Name, (Format-Size $item.Value), [double]$item.Share
+        $label = if ($Count) { '{0}: {1:N0} ({2:P0})' -f $item.Name, [double]$item.Value, [double]$item.Share }
+        else { '{0}: {1} ({2:P1})' -f $item.Name, (Format-Size $item.Value), [double]$item.Share }
         [void]$svg.Append(('<path class="sl {0}" d="{1}"><title>{2}</title></path>' -f $item.Class, $path, (ConvertTo-HtmlText $label)))
         $angle += $sweep
     }
@@ -4804,11 +5427,25 @@ function ConvertTo-PieSvg {
     return $svg.ToString()
 }
 
-function ConvertTo-TimelineSvg {
-    # Critical, error and warning events over time as stacked columns: one per day, per week
-    # or per month, whichever keeps the chart readable. -Days: 'yyyy-MM-dd' -> three counts. Pure.
+function Get-ChartScale {
+    # The top of a chart's value axis: a round number at or above the biggest value, and even,
+    # so that the line half-way up is a whole number too. Pure.
+    param([double]$Most)
+    if ($Most -le 1) { return 1.0 }
+    $magnitude = [Math]::Pow(10, [Math]::Floor([Math]::Log10($Most)))
+    foreach ($step in 1, 2, 4, 6, 8, 10) {
+        if ($Most -le $step * $magnitude) { return [double]($step * $magnitude) }
+    }
+    return [double](10 * $magnitude)
+}
+
+function Get-TimelineBucket {
+    # Events per day put into the periods of a chart: one per day, per week or per month,
+    # whichever keeps the chart readable, and no period left out. -Days: 'yyyy-MM-dd' -> three
+    # counts (critical, error, warning). Gives Unit and Buckets (Start, Counts); $null when
+    # there is nothing. Pure.
     param([hashtable]$Days)
-    if (-not $Days -or $Days.Count -eq 0) { return '' }
+    if (-not $Days -or $Days.Count -eq 0) { return $null }
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     $dates = @($Days.Keys | ForEach-Object { [datetime]::ParseExact([string]$_, 'yyyy-MM-dd', $invariant) } | Sort-Object)
     $first = $dates[0]
@@ -4835,51 +5472,180 @@ function ConvertTo-TimelineSvg {
         $counts = @($Days[$day.ToString('yyyy-MM-dd', $invariant)])
         for ($i = 0; $i -lt 3; $i++) { $bucket.Counts[$i] += [int]$counts[$i] }
     }
+    return @{ Unit = $unit; Buckets = $buckets.ToArray() }
+}
+
+function ConvertTo-TimelineSvg {
+    # Critical, error and warning events over time as a stacked area chart: the critical
+    # events at the bottom, the errors on them and the warnings on top, so the outline is the
+    # total. One point per day, per week or per month (Get-TimelineBucket). Each period says
+    # its numbers when the mouse is on it. -Days: 'yyyy-MM-dd' -> three counts. Pure.
+    param([hashtable]$Days)
+    $timeline = Get-TimelineBucket -Days $Days
+    if (-not $timeline) { return '' }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $unit = [string]$timeline.Unit
+    $buckets = @($timeline.Buckets)
+    $count = $buckets.Count
     $most = 1
     foreach ($bucket in $buckets) { $sum = $bucket.Counts[0] + $bucket.Counts[1] + $bucket.Counts[2]; if ($sum -gt $most) { $most = $sum } }
+    $scale = Get-ChartScale $most
 
-    $width = 1000; $height = 190; $left = 46; $right = 10; $top = 10; $bottom = 24
+    $width = 1000; $height = 200; $left = 46; $right = 10; $top = 10; $bottom = 24
     $plotW = $width - $left - $right
     $plotH = $height - $top - $bottom
-    $band = $plotW / [double]$buckets.Count
-    $barW = [Math]::Max(1.0, [Math]::Min(24.0, $band - 2))
+    $band = $plotW / [double]$count
+    $base = $top + $plotH
     $names = @('critical', 'error', 'warning')
     $what = @{ day = ''; week = 'Week of '; month = 'Month of ' }[$unit]
     $svg = New-Object Text.StringBuilder
-    [void]$svg.Append(('<svg class="tl" viewBox="0 0 {0} {1}" role="img" aria-label="Events per {2}">' -f $width, $height, $unit))
+    # The drawing sits in a box that keeps its shape (a height of nothing and a padding in
+    # per cent of the width): Internet Explorer does not work out a drawing's height itself.
+    [void]$svg.Append(('<div class="svgw" style="padding-bottom:{3}%"><svg class="tl" viewBox="0 0 {0} {1}" role="img" aria-label="Events per {2}">' -f $width, $height, $unit, (Format-Invariant (100.0 * $height / $width) '0.###')))
     foreach ($mark in @(0, 0.5, 1)) {
+        if ($mark -eq 0.5 -and $scale -lt 2) { continue }
         $y = $top + $plotH * (1 - $mark)
-        [void]$svg.Append(('<line class="gr" x1="{0}" x2="{1}" y1="{2}" y2="{2}"/>' -f $left, ($width - $right), (Format-Invariant $y)))
-        if ($mark -ne 0.5 -or $most -ge 2) {
-            [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="end">{2:N0}</text>' -f ($left - 6), (Format-Invariant ($y + 4)), [Math]::Round($most * $mark)))
-        }
+        $line = if ($mark -eq 0) { 'bs' } else { 'gr' }
+        [void]$svg.Append(('<line class="{3}" x1="{0}" x2="{1}" y1="{2}" y2="{2}"/>' -f $left, ($width - $right), (Format-Invariant $y), $line))
+        [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="end">{2:N0}</text>' -f ($left - 6), (Format-Invariant ($y + 4)), ($scale * $mark)))
     }
+
+    # Where each period sits, and how high the three layers reach there. A single period has
+    # no neighbour to draw a line to, so it is drawn as a short plateau.
+    $xs = New-Object 'System.Collections.Generic.List[double]'
+    $tops = New-Object System.Collections.Generic.List[object]
+    for ($i = 0; $i -lt $count; $i++) {
+        $running = 0.0
+        $heights = @(0.0, 0.0, 0.0)
+        for ($k = 0; $k -lt 3; $k++) { $running += [double]$buckets[$i].Counts[$k]; $heights[$k] = $base - $plotH * $running / $scale }
+        if ($count -eq 1) {
+            $xs.Add($left + $band * 0.35); $tops.Add($heights)
+            $xs.Add($left + $band * 0.65); $tops.Add($heights)
+        }
+        else { $xs.Add($left + $band * ($i + 0.5)); $tops.Add($heights) }
+    }
+    $points = $xs.Count
+    for ($k = 2; $k -ge 0; $k--) {
+        # The layer: along its top from left to right, and back along the layer below it
+        $path = New-Object Text.StringBuilder
+        for ($i = 0; $i -lt $points; $i++) {
+            [void]$path.Append(('{0}{1} {2}' -f $(if ($i -eq 0) { 'M' } else { 'L' }), (Format-Invariant $xs[$i]), (Format-Invariant $tops[$i][$k])))
+        }
+        for ($i = $points - 1; $i -ge 0; $i--) {
+            $under = if ($k -eq 0) { $base } else { $tops[$i][$k - 1] }
+            [void]$path.Append(('L{0} {1}' -f (Format-Invariant $xs[$i]), (Format-Invariant $under)))
+        }
+        [void]$svg.Append(('<path class="a{0}" d="{1}Z"/>' -f ($k + 1), $path.ToString()))
+    }
+    for ($k = 2; $k -ge 0; $k--) {
+        # Its outline, only where the layer has any height: an empty layer draws no line
+        $path = New-Object Text.StringBuilder
+        $pen = $false
+        for ($i = 0; $i -lt $points - 1; $i++) {
+            $under0 = if ($k -eq 0) { $base } else { $tops[$i][$k - 1] }
+            $under1 = if ($k -eq 0) { $base } else { $tops[$i + 1][$k - 1] }
+            $thick = ($under0 - $tops[$i][$k]) -gt 0.01 -or ($under1 - $tops[$i + 1][$k]) -gt 0.01
+            if (-not $thick) { $pen = $false; continue }
+            if (-not $pen) { [void]$path.Append(('M{0} {1}' -f (Format-Invariant $xs[$i]), (Format-Invariant $tops[$i][$k]))) }
+            [void]$path.Append(('L{0} {1}' -f (Format-Invariant $xs[$i + 1]), (Format-Invariant $tops[$i + 1][$k])))
+            $pen = $true
+        }
+        if ($path.Length -gt 0) { [void]$svg.Append(('<path class="ln n{0}" d="{1}"/>' -f ($k + 1), $path.ToString())) }
+    }
+
     $number = 0
     foreach ($bucket in $buckets) {
-        $x = $left + $band * $number + ($band - $barW) / 2
         $sum = $bucket.Counts[0] + $bucket.Counts[1] + $bucket.Counts[2]
         $text = '{0}{1}: ' -f $what, $bucket.Start.ToString('yyyy-MM-dd', $invariant)
         $text += if ($sum -eq 0) { 'no events' } else { (0..2 | ForEach-Object { '{0:N0} {1}' -f $bucket.Counts[$_], $names[$_] }) -join ', ' }
-        [void]$svg.Append(('<g><title>{0}</title><rect class="hit" x="{1}" y="{2}" width="{3}" height="{4}"/>' -f (ConvertTo-HtmlText $text), (Format-Invariant ($left + $band * $number)), $top, (Format-Invariant $band), $plotH))
-        $y = $top + $plotH
-        for ($i = 0; $i -lt 3; $i++) {
-            if ($bucket.Counts[$i] -le 0) { continue }
-            $h = [Math]::Max(3.0, $plotH * $bucket.Counts[$i] / $most)
-            $y -= $h
-            [void]$svg.Append(('<rect class="e{0}" x="{1}" y="{2}" width="{3}" height="{4}" rx="1.5"/>' -f ($i + 1), (Format-Invariant $x), (Format-Invariant $y), (Format-Invariant $barW), (Format-Invariant ([Math]::Max(1.0, $h - 1)))))
-        }
-        [void]$svg.Append('</g>')
+        [void]$svg.Append(('<g><title>{0}</title><rect class="hit" x="{1}" y="{2}" width="{3}" height="{4}"/></g>' -f (ConvertTo-HtmlText $text), (Format-Invariant ($left + $band * $number)), $top, (Format-Invariant $band), $plotH))
         $number++
     }
     $labels = @(0)
-    if ($buckets.Count -gt 2) { $labels += [int][Math]::Floor(($buckets.Count - 1) / 2) }
-    if ($buckets.Count -gt 1) { $labels += $buckets.Count - 1 }
+    if ($count -gt 2) { $labels += [int][Math]::Floor(($count - 1) / 2) }
+    if ($count -gt 1) { $labels += $count - 1 }
     foreach ($i in $labels) {
-        $anchor = if ($i -eq 0) { 'start' } elseif ($i -eq $buckets.Count - 1) { 'end' } else { 'middle' }
-        $x = if ($i -eq 0) { $left } elseif ($i -eq $buckets.Count - 1) { $width - $right } else { $left + $band * ($i + 0.5) }
+        $anchor = if ($i -eq 0) { 'start' } elseif ($i -eq $count - 1) { 'end' } else { 'middle' }
+        $x = if ($i -eq 0) { $left } elseif ($i -eq $count - 1) { $width - $right } else { $left + $band * ($i + 0.5) }
         [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="{2}">{3}</text>' -f (Format-Invariant $x), ($height - 6), $anchor, $buckets[$i].Start.ToString('yyyy-MM-dd', $invariant)))
     }
-    [void]$svg.Append('</svg>')
+    [void]$svg.Append('</svg></div>')
+    return $svg.ToString()
+}
+
+function ConvertTo-ColumnSvg {
+    # Stacked columns over a few named places (months, for one): -Label is the text under
+    # each column, with a second line after a line break; -Value is one list of numbers per
+    # column, a number for each series; -Series names the series for the tooltips; -Class is
+    # the colour of each. The top of a column is rounded and its foot is square. '' when
+    # every value is zero. Pure.
+    param([string[]]$Label = @(), [object[]]$Value = @(), [string[]]$Series = @('Count'), [string[]]$Class = @('f1'), [string]$Name = 'Chart')
+    $count = [Math]::Min($Label.Count, $Value.Count)
+    if ($count -eq 0) { return '' }
+    $most = 0.0
+    for ($i = 0; $i -lt $count; $i++) {
+        $sum = 0.0
+        foreach ($part in @($Value[$i])) { $sum += [Math]::Max(0.0, [double]$part) }
+        if ($sum -gt $most) { $most = $sum }
+    }
+    if ($most -le 0) { return '' }
+    $scale = Get-ChartScale $most
+    $width = 440; $height = 176; $left = 32; $right = 8; $top = 10; $bottom = 36
+    $plotW = $width - $left - $right
+    $plotH = $height - $top - $bottom
+    $band = $plotW / [double]$count
+    $barW = [Math]::Max(3.0, [Math]::Min(24.0, $band - 6))
+    $base = $top + $plotH
+    $svg = New-Object Text.StringBuilder
+    [void]$svg.Append(('<div class="colw"><div class="svgw" style="padding-bottom:{3}%"><svg class="col" viewBox="0 0 {0} {1}" role="img" aria-label="{2}">' -f $width, $height, (ConvertTo-HtmlText $Name), (Format-Invariant (100.0 * $height / $width) '0.###')))
+    foreach ($mark in @(0, 0.5, 1)) {
+        if ($mark -eq 0.5 -and $scale -lt 2) { continue }
+        $y = $top + $plotH * (1 - $mark)
+        $line = if ($mark -eq 0) { 'bs' } else { 'gr' }
+        [void]$svg.Append(('<line class="{3}" x1="{0}" x2="{1}" y1="{2}" y2="{2}"/>' -f $left, ($width - $right), (Format-Invariant $y), $line))
+        [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="end">{2:N0}</text>' -f ($left - 6), (Format-Invariant ($y + 4)), ($scale * $mark)))
+    }
+    for ($i = 0; $i -lt $count; $i++) {
+        $parts = @($Value[$i])
+        $lines = @(([string]$Label[$i]) -split "`n")
+        $x = $left + $band * $i + ($band - $barW) / 2
+        $said = New-Object System.Collections.Generic.List[string]
+        for ($k = 0; $k -lt $parts.Count; $k++) {
+            $said.Add(('{0:N0} {1}' -f [double]$parts[$k], $Series[[Math]::Min($k, $Series.Count - 1)].ToLower()))
+        }
+        $text = '{0}: {1}' -f ($lines -join ' '), ($said -join ', ')
+        [void]$svg.Append(('<g><title>{0}</title><rect class="hit" x="{1}" y="{2}" width="{3}" height="{4}"/>' -f (ConvertTo-HtmlText $text), (Format-Invariant ($left + $band * $i)), $top, (Format-Invariant $band), $plotH))
+        # Which part is the top one: only that one gets the rounded end
+        $last = -1
+        for ($k = 0; $k -lt $parts.Count; $k++) { if ([double]$parts[$k] -gt 0) { $last = $k } }
+        $y = $base
+        for ($k = 0; $k -lt $parts.Count; $k++) {
+            $amount = [double]$parts[$k]
+            if ($amount -le 0) { continue }
+            $h = [Math]::Max(3.0, $plotH * $amount / $scale)
+            $y -= $h
+            # Two units of the surface between a part and the one above it
+            $draw = if ($k -eq $last) { $h } else { [Math]::Max(1.0, $h - 2) }
+            $yTop = if ($k -eq $last) { $y } else { $y + ($h - $draw) }
+            $colour = $Class[[Math]::Min($k, $Class.Count - 1)]
+            if ($k -eq $last) {
+                $r = [Math]::Min(4.0, [Math]::Min($barW / 2, $draw))
+                $numbers = @($x, ($yTop + $draw), ($yTop + $r), $yTop, ($x + $r), ($x + $barW - $r), ($x + $barW), ($yTop + $r)) | ForEach-Object { Format-Invariant $_ }
+                $d = 'M{0} {1}V{2}Q{0} {3} {4} {3}H{5}Q{6} {3} {6} {7}V{1}Z' -f $numbers
+                [void]$svg.Append(('<path class="{0}" d="{1}"/>' -f $colour, $d))
+            }
+            else {
+                [void]$svg.Append(('<rect class="{0}" x="{1}" y="{2}" width="{3}" height="{4}"/>' -f $colour, (Format-Invariant $x), (Format-Invariant $yTop), (Format-Invariant $barW), (Format-Invariant $draw)))
+            }
+        }
+        [void]$svg.Append('</g>')
+        $middle = Format-Invariant ($left + $band * ($i + 0.5))
+        [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="middle">{2}</text>' -f $middle, ($base + 14), (ConvertTo-HtmlText $lines[0])))
+        if ($lines.Count -gt 1) {
+            [void]$svg.Append(('<text class="ax" x="{0}" y="{1}" text-anchor="middle">{2}</text>' -f $middle, ($base + 27), (ConvertTo-HtmlText $lines[1])))
+        }
+    }
+    [void]$svg.Append('</svg></div></div>')
     return $svg.ToString()
 }
 
@@ -5187,6 +5953,265 @@ function ConvertTo-ReportGuideHtml {
     return $html.ToString()
 }
 
+function Get-ReportGlyph {
+    # The picture of a part of the page, in the coloured square in front of its heading. Pure.
+    param([string]$Name)
+    return ('<span class="chip"><svg xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true"><use xlink:href="#g-{0}"/></svg></span>' -f $Name)
+}
+
+function ConvertTo-ReportTileHtml {
+    # One tile: a headline figure with its name above it and a line of detail under it. The
+    # name and the tooltip are the catalog's (-Section and -Key). -Tone is the tile's colour:
+    # ok, warn, bad, crit, info, aqua, violet or orange. -Small is for a value that is a text
+    # and not a figure. Pure.
+    param($Report, [string]$Section, [string]$Key, [string]$Value, [string]$Sub = '', [string]$Icon = '', [string]$Tone = '', [string]$Label = '', [switch]$Wide, [switch]$Small)
+    $entry = Get-ReportLabel $Report $Section $Key
+    if (-not $Label) { $Label = [string]$entry.Label }
+    $class = 'tile'
+    if ($Wide) { $class += ' wide' }
+    if ($Small) { $class += ' sm' }
+    if ($Tone) { $class += ' o-' + $Tone }
+    $mark = if ($Icon) { Get-ReportIcon $Icon } else { '' }
+    return ('<div class="{0}" title="{1}"><div class="k">{2}</div><div class="v">{3}{4}</div><div class="s">{5}</div></div>' -f $class, (ConvertTo-HtmlText $entry.Tip), (ConvertTo-HtmlText $Label), $mark, (ConvertTo-HtmlText $Value), (ConvertTo-HtmlText $Sub))
+}
+
+function ConvertTo-ReportKeyHtml {
+    # The legend of a chart: a square in the colour of each series, and its name. Pure.
+    param([string[]]$Name = @(), [string[]]$Class = @())
+    if ($Name.Count -eq 0) { return '' }
+    $html = '<p class="key">'
+    for ($i = 0; $i -lt $Name.Count; $i++) {
+        $html += '<span><i class="sq {0}"></i>{1}</span>' -f $Class[[Math]::Min($i, $Class.Count - 1)], (ConvertTo-HtmlText $Name[$i])
+    }
+    return $html + '</p>'
+}
+
+function ConvertTo-ReportChartHtml {
+    # A chart in its frame, under the title and with the description the catalog has for it
+    # in [Charts]. -Caption is the line under the title. '' when there is no chart. Pure.
+    param($Report, [string]$Key, [string]$Body, [string]$Caption = '', [string]$Size = '')
+    if (-not $Body) { return '' }
+    $label = Get-ReportLabel $Report 'Charts' $Key
+    return (ConvertTo-ReportPanelHtml -Title $label.Label -Tip $label.Tip -Caption $Caption -Body $Body -Size $Size)
+}
+
+function ConvertTo-MachineOverviewHtml {
+    # The first tab of the Machine section: the machine in a few tiles, and charts of its
+    # load, its protection, its services, its biggest processes, its programs and its updates.
+    # Everything comes from the inventory's own fields and tables, so the figures are the ones
+    # the other tabs show. '' when the inventory has none of it. Pure.
+    param($Report)
+    $inventory = $Report.Inventory
+    if (-not $inventory) { return '' }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $field = {
+        param($section, $key)
+        if ($inventory.Fields -and $inventory.Fields.Contains($section) -and $inventory.Fields[$section].Contains($key)) { return ([string]$inventory.Fields[$section][$key]).Trim() }
+        return ''
+    }
+    $table = {
+        param($name)
+        if ($inventory.Tables -and $inventory.Tables.Contains($name)) { return @($inventory.Tables[$name] | Where-Object { $_ }) }
+        return @()
+    }
+    $cell = { param($row, $key) if ($row.Contains($key)) { return ([string]$row[$key]).Trim() }; return '' }
+
+    # --- Tiles
+    $tiles = New-Object Text.StringBuilder
+    $maker = & $field 'System' 'Manufacturer'
+    $model = & $field 'System' 'Model'
+    $computer = if ($model) { $model } else { $maker }
+    if ($computer) {
+        # The maker goes under the model, unless the model begins with the maker's name anyway.
+        # A serial number as long as a virtual machine's stays on the Hardware tab.
+        $under = New-Object System.Collections.Generic.List[string]
+        if ($model -and $maker -and -not $model.StartsWith(($maker -split '\s+')[0], [StringComparison]::OrdinalIgnoreCase)) { $under.Add($maker) }
+        $serial = & $field 'System' 'Serial'
+        if ($serial -and $serial.Length -le 24) { $under.Add('serial number ' + $serial) }
+        [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'System' 'Model' $computer -Sub ($under -join ', ') -Tone 'violet' -Label 'Computer' -Small))
+    }
+    $product = & $field 'Windows' 'Caption'
+    if ($product) {
+        $detail = @($(if (& $field 'Windows' 'Release') { 'Release ' + (& $field 'Windows' 'Release') }), $(if (& $field 'Windows' 'Build') { 'build ' + (& $field 'Windows' 'Build') }), (& $field 'Windows' 'Architecture')) | Where-Object { $_ }
+        [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'Windows' 'Caption' $product -Sub ($detail -join ', ') -Tone 'info' -Label 'Windows' -Small))
+    }
+    $processors = @(& $table 'Processors')
+    if ($processors.Count -gt 0) {
+        $name = & $cell $processors[0] 'Name'
+        if ($processors.Count -gt 1) { $name = '{0} x {1}' -f $processors.Count, $name }
+        # The cores and threads of all of them together
+        $cores = 0
+        $threads = 0
+        foreach ($processor in $processors) {
+            $count = 0
+            if ([int]::TryParse((& $cell $processor 'Cores'), [ref]$count)) { $cores += $count }
+            if ([int]::TryParse((& $cell $processor 'Threads'), [ref]$count)) { $threads += $count }
+        }
+        $detail = @($(if ($cores -gt 0) { '{0} core{1}' -f $cores, $(if ($cores -eq 1) { '' } else { 's' }) }), $(if ($threads -gt 0) { '{0} thread{1}' -f $threads, $(if ($threads -eq 1) { '' } else { 's' }) })) | Where-Object { $_ }
+        if ($name) { [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'Processors' 'Name' $name -Sub ($detail -join ', ') -Tone 'orange' -Small)) }
+    }
+    $memory = & $field 'Memory' 'Installed'
+    if ($memory) {
+        $inUse = & $field 'Memory' 'InUse'
+        [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'Memory' 'Installed' $memory -Sub $(if ($inUse) { $inUse + ' in use' } else { '' }) -Tone 'aqua' -Label 'Memory'))
+    }
+    $uptime = & $field 'Windows' 'Uptime'
+    if ($uptime) {
+        $boot = & $field 'Windows' 'LastBoot'
+        [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'Windows' 'Uptime' $uptime -Sub $(if ($boot) { 'since ' + $boot } else { '' }) -Tone 'violet'))
+    }
+    $lastUpdate = & $field 'Updates' 'LastInstall'
+    if ($lastUpdate) {
+        $installed = & $field 'Updates' 'Hotfixes'
+        [void]$tiles.Append((ConvertTo-ReportTileHtml $Report 'Updates' 'LastInstall' $lastUpdate -Sub $(if ($installed) { $installed + ' updates installed' } else { '' }) -Tone 'info' -Label 'Last update'))
+    }
+
+    $charts = New-Object Text.StringBuilder
+
+    # --- Protection: the settings that matter, each with its state in its colour
+    $checks = New-Object Text.StringBuilder
+    foreach ($pair in @(@('Security', 'Defender'), @('Security', 'Firewall'), @('Security', 'Uac'), @('Security', 'Tamper'), @('Security', 'BitLocker'), @('Security', 'Smb1'),
+            @('Security', 'AutoLogon'), @('Security', 'RemoteDesktop'), @('System', 'SecureBoot'), @('System', 'Tpm'), @('Windows', 'Activation'), @('Windows', 'PendingRestart'))) {
+        $text = & $field $pair[0] $pair[1]
+        if (-not $text) { continue }
+        $label = Get-ReportLabel $Report $pair[0] $pair[1]
+        [void]$checks.Append(('<div class="ck" title="{0}"><span class="cn">{1}</span><span>{2}</span></div>' -f (ConvertTo-HtmlText $label.Tip), (ConvertTo-HtmlText $label.Label), (ConvertTo-ReportValueHtml $Report $pair[0] $pair[1] $text)))
+    }
+    if ($checks.Length -gt 0) {
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Protection' ('<div class="cks">' + $checks.ToString() + '</div>') -Caption 'Green is as it should be; yellow and red need a look; grey is switched off or not there.' -Size 'w3'))
+    }
+
+    # --- Load: the processor, the memory and the committed memory as shares of the whole
+    $loads = New-Object System.Collections.Generic.List[object]
+    $sources = @(@('Performance', 'Cpu'), @('Performance', 'Memory'))
+    if (-not (& $field 'Performance' 'Memory')) { $sources = @(@('Performance', 'Cpu'), @('Memory', 'InUse')) }
+    foreach ($pair in $sources) {
+        $text = & $field $pair[0] $pair[1]
+        $number = ConvertFrom-ReportNumber $text
+        if ($null -eq $number) { continue }
+        $share = [Math]::Max(0.0, [Math]::Min(100.0, [double]$number))
+        $label = Get-ReportLabel $Report $pair[0] $pair[1]
+        $item = @{ Name = [string]$label.Label; Value = $share; Text = $text; Tip = ('{0}: {1}. {2}' -f $label.Label, $text, $label.Tip)
+            Tone = $(if ($share -ge 95) { 'full' } elseif ($share -ge 80) { 'low' } else { '' })
+        }
+        $loads.Add($item)
+    }
+    $commit = [regex]::Match((& $field 'Memory' 'Commit'), '^(.+?) of (.+)$')
+    if ($commit.Success) {
+        $used = ConvertFrom-ReportNumber $commit.Groups[1].Value
+        $limit = ConvertFrom-ReportNumber $commit.Groups[2].Value
+        if ($null -ne $used -and $null -ne $limit -and [double]$limit -gt 0) {
+            $share = [Math]::Max(0.0, [Math]::Min(100.0, 100.0 * [double]$used / [double]$limit))
+            $label = Get-ReportLabel $Report 'Memory' 'Commit'
+            $item = @{ Name = [string]$label.Label; Value = $share; Text = ('{0:N0}%' -f $share); Tip = ('{0}: {1}. {2}' -f $label.Label, $commit.Value, $label.Tip)
+                Tone = $(if ($share -ge 95) { 'full' } elseif ($share -ge 80) { 'low' } else { '' })
+            }
+            $loads.Add($item)
+        }
+    }
+    if ($loads.Count -gt 0) {
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Load' (ConvertTo-BarListHtml -Item $loads.ToArray() -Max 100 -Meter) -Caption 'Share in use when the report was made.'))
+    }
+
+    # --- Services
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($key in 'Running', 'Stopped', 'AutoStopped') {
+        $text = & $field 'Services' $key
+        $number = ConvertFrom-ReportNumber $text
+        if ($null -eq $number) { continue }
+        $label = Get-ReportLabel $Report 'Services' $key
+        $item = @{ Name = [string]$label.Label; Value = [double]$number; Text = $text; Tip = ('{0}: {1}. {2}' -f $label.Label, $text, $label.Tip) }
+        $items.Add($item)
+    }
+    if ($items.Count -gt 0) {
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Services' (ConvertTo-BarListHtml -Item $items.ToArray() -Class 'f5') -Caption 'Number of services.'))
+    }
+
+    # --- Updates in each of the last twelve months: from Windows Update's history, or from
+    #     the list of installed updates where there is no history
+    $last = New-Object datetime(([datetime]$Report.Ended).Year, ([datetime]$Report.Ended).Month, 1)
+    $perMonth = @{}
+    $months = @(11..0 | ForEach-Object { $last.AddMonths(-$_) })
+    foreach ($month in $months) { $perMonth[$month.ToString('yyyy-MM', $invariant)] = @(0, 0) }
+    $history = @(& $table 'UpdateHistory')
+    $series = @('Installed', 'Failed')
+    foreach ($row in $history) {
+        $date = & $cell $row 'Date'
+        if ($date.Length -lt 7 -or -not $perMonth.ContainsKey($date.Substring(0, 7))) { continue }
+        $result = & $cell $row 'Result'
+        if ($result -match '^Failed') { $perMonth[$date.Substring(0, 7)][1]++ }
+        elseif ($result -match '^Succeeded') { $perMonth[$date.Substring(0, 7)][0]++ }
+    }
+    if ($history.Count -eq 0) {
+        $series = @('Installed')
+        foreach ($row in @(& $table 'Hotfixes')) {
+            $date = & $cell $row 'Installed'
+            if ($date.Length -ge 7 -and $perMonth.ContainsKey($date.Substring(0, 7))) { $perMonth[$date.Substring(0, 7)][0]++ }
+        }
+    }
+    $labels = New-Object System.Collections.Generic.List[string]
+    $values = New-Object System.Collections.Generic.List[object]
+    foreach ($month in $months) {
+        $text = $month.ToString('MMM', $invariant)
+        if ($labels.Count -eq 0 -or $month.Month -eq 1) { $text += "`n" + $month.ToString('yyyy', $invariant) }
+        $labels.Add($text)
+        $pair = $perMonth[$month.ToString('yyyy-MM', $invariant)]
+        if ($series.Count -eq 1) { $pair = @($pair[0]) }
+        $values.Add($pair)
+    }
+    $columns = ConvertTo-ColumnSvg -Label $labels.ToArray() -Value $values.ToArray() -Series $series -Class 'f1', 'fe1' -Name 'Updates per month'
+    if ($columns) {
+        if ($series.Count -gt 1) { $columns += ConvertTo-ReportKeyHtml -Name $series -Class 'f1', 'fe1' }
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'UpdateMonths' $columns -Caption 'Updates in each of the last twelve months.'))
+    }
+
+    # --- The processes that hold the most memory
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($row in @(& $table 'Processes')) {
+        $bytes = ConvertFrom-ReportNumber (& $cell $row 'Memory')
+        if ($null -eq $bytes -or [double]$bytes -le 0) { continue }
+        $name = & $cell $row 'Name'
+        $who = & $cell $row 'Company'
+        $item = @{ Name = $name; Value = [double]$bytes; Text = (& $cell $row 'Memory')
+            Tip = ('{0} (process {1}): {2} of memory{3}' -f $name, (& $cell $row 'Id'), (& $cell $row 'Memory'), $(if ($who) { ', from ' + $who } else { '' }))
+        }
+        $items.Add($item)
+    }
+    if ($items.Count -gt 0) {
+        $top = @($items.ToArray() | Sort-Object @{ Expression = { [double]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First 8)
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Processes' (ConvertTo-BarListHtml -Item $top -Class 'f1') -Caption 'Memory in use, the biggest first.'))
+    }
+
+    # --- Who made the installed programs
+    $perPublisher = @{}
+    $programs = @(& $table 'Software')
+    foreach ($row in $programs) {
+        $who = & $cell $row 'Publisher'
+        if (-not $who) { $who = '(no publisher given)' }
+        $perPublisher[$who] = 1 + [int]$perPublisher[$who]
+    }
+    if ($perPublisher.Count -gt 0) {
+        $ranked = @($perPublisher.Keys | Sort-Object @{ Expression = { [int]$perPublisher[$_] }; Descending = $true }, @{ Expression = { [string]$_ } })
+        $items = New-Object System.Collections.Generic.List[object]
+        foreach ($who in ($ranked | Select-Object -First 8)) {
+            $item = @{ Name = [string]$who; Value = [double]$perPublisher[$who]; Text = ('{0:N0}' -f $perPublisher[$who]); Tip = ('{0}: {1:N0} of {2:N0} programs' -f $who, $perPublisher[$who], $programs.Count) }
+            $items.Add($item)
+        }
+        if ($ranked.Count -gt 8) {
+            $rest = 0
+            foreach ($who in ($ranked | Select-Object -Skip 8)) { $rest += [int]$perPublisher[$who] }
+            $item = @{ Name = ('{0:N0} other publishers' -f ($ranked.Count - 8)); Value = [double]$rest; Text = ('{0:N0}' -f $rest); Class = 'fo'; Tip = ('{0:N0} other publishers: {1:N0} of {2:N0} programs' -f ($ranked.Count - 8), $rest, $programs.Count) }
+            $items.Add($item)
+        }
+        [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Publishers' (ConvertTo-BarListHtml -Item $items.ToArray() -Class 'f3') -Caption ('Number of programs, of {0:N0} installed.' -f $programs.Count)))
+    }
+
+    $html = ''
+    if ($tiles.Length -gt 0) { $html += '<div class="tiles">' + $tiles.ToString() + '</div>' }
+    if ($charts.Length -gt 0) { $html += '<div class="grid">' + $charts.ToString() + '</div>' }
+    return $html
+}
+
 function ConvertTo-ReportHtml {
     # The whole report as one HTML document, from the data in -Report (see Write-RunReport for
     # what it holds). Pure: the same data gives the same page on any system.
@@ -5195,6 +6220,7 @@ function ConvertTo-ReportHtml {
     $e = { param($text) ConvertTo-HtmlText $text }
     $tipOf = { param($section, $key) ConvertTo-HtmlText (Get-ReportLabel $Report $section $key).Tip }
     $groupTip = { param($name) if ($Report.Catalog.ContainsKey($name)) { ConvertTo-HtmlText $Report.Catalog[$name].Tip } else { '' } }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
     $steps = @($Report.Steps)
     $problems = @($Report.Problems)
     $ran = @($steps | Where-Object { $_.Status -ne 'Skipped' })
@@ -5211,11 +6237,16 @@ function ConvertTo-ReportHtml {
     $title = 'Win-Maint report - {0} - {1}' -f $Report.Computer, $started
 
     [void]$h.Append("<!DOCTYPE html>`n<!-- saved from url=(0016)http://localhost -->`n<html lang=`"en`">`n<head>`n<meta charset=`"utf-8`" />`n<meta http-equiv=`"X-UA-Compatible`" content=`"IE=edge`" />`n")
-    [void]$h.Append("<meta name=`"viewport`" content=`"width=device-width, initial-scale=1`" />`n<meta name=`"color-scheme`" content=`"light dark`" />`n")
-    [void]$h.Append(('<title>{0}</title>' -f (& $e $title)) + "`n<style>/*<![CDATA[*/`n" + $ReportStyle + "`n/*]]>*/</style>`n</head>`n<body>`n" + $ReportIcons + "`n")
-    [void]$h.Append(('<header class="top"><div class="wrap"><div class="row"><div><h1>Win-Maint report</h1><div class="sub">{0} &#183; {1} &#183; {2}</div></div><div class="badge" title="{3}">{4}{5}</div></div></div></header>' -f (& $e $Report.Computer), (& $e $Report.System), (& $e $started), (& $tipOf 'Tiles' 'Result'), (Get-ReportIcon $resultIcon), (& $e $result)))
+    [void]$h.Append("<meta name=`"viewport`" content=`"width=device-width, initial-scale=1`" />`n")
+    [void]$h.Append(('<title>{0}</title>' -f (& $e $title)) + "`n<style>/*<![CDATA[*/`n" + $ReportStyle + "`n/*]]>*/</style>`n")
+    # The dark colours, switched off until the reader asks for them, and the one line that
+    # applies a choice the browser has kept before anything is drawn
+    [void]$h.Append("<style id=`"wm-dark`" media=`"not all`">/*<![CDATA[*/`n" + $ReportStyleDark + "/*]]>*/</style>`n")
+    [void]$h.Append("<script>//<![CDATA[`ntry{if(window.localStorage.getItem('hit-report-theme')==='dark'){document.getElementById('wm-dark').media='screen';document.documentElement.className='dark';}}catch(e){}`n//]]></script>`n")
+    [void]$h.Append("</head>`n<body>`n" + $ReportIcons + "`n")
+    [void]$h.Append(('<header class="top"><div class="wrap"><div class="row"><div><h1>Win-Maint report</h1><div class="sub">{0} &#183; {1} &#183; {2}</div></div><div class="rt"><div class="badge b-{6}" title="{3}">{4}{5}</div><button id="theme" class="thm" type="button" aria-pressed="false" title="{7}"><svg class="ico moon" xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true"><use xlink:href="#g-moon"/></svg><svg class="ico sun" xmlns:xlink="http://www.w3.org/1999/xlink" aria-hidden="true"><use xlink:href="#g-sun"/></svg><span>Dark mode</span></button></div></div></div></header>' -f (& $e $Report.Computer), (& $e $Report.System), (& $e $started), (& $tipOf 'Tiles' 'Result'), (Get-ReportIcon $resultIcon), (& $e $result), $resultIcon, (& $tipOf 'Page' 'Theme')))
     $hot = if ($serious.Count -gt 0) { ' hot' } else { '' }
-    [void]$h.Append(('<nav class="bar"><div class="wrap"><a href="#summary">Summary</a><a href="#problems">Problems<span class="n{0}">{1}</span></a><a href="#disk">Disk use</a><a href="#machine">Machine</a><a href="#history">Event history</a><a href="#log">Log</a><span class="sp"></span><button type="button" class="xall" data-open="1" title="Opens every folded part of the report.">Expand all</button><button type="button" class="xall" data-open="0" title="Folds every part of the report that can be folded.">Collapse all</button></div></nav>' -f $hot, $problems.Count))
+    [void]$h.Append(('<nav class="bar"><div class="wrap"><a class="n-sum" href="#summary">Summary</a><a class="n-prob" href="#problems">Problems<span class="n{0}">{1}</span></a><a class="n-disk" href="#disk">Disk use</a><a class="n-mach" href="#machine">Machine</a><a class="n-hist" href="#history">Event history</a><a class="n-log" href="#log">Log</a><span class="sp"></span><button type="button" class="xall" data-open="1" title="Opens every folded part of the report, and every group of the Machine section.">Expand all</button><button type="button" class="xall" data-open="0" title="Folds every part of the report that can be folded.">Collapse all</button></div></nav>' -f $hot, $problems.Count))
     [void]$h.Append("`n<div class=`"wrap`">`n")
 
     # --- Summary
@@ -5228,30 +6259,67 @@ function ConvertTo-ReportHtml {
     $problemText = if ($problems.Count -eq 0) { 'none found' } else { (@(
                 $(if ($serious.Count) { '{0} serious' -f $serious.Count }), $(if ($warnings.Count) { '{0} warning(s)' -f $warnings.Count }), $(if ($notes.Count) { '{0} note(s)' -f $notes.Count })
             ) | Where-Object { $_ }) -join ', ' }
-    $tile = {
-        param($key, $label, $value, $sub, $icon)
-        $mark = if ($icon) { Get-ReportIcon $icon } else { '' }
-        '<div class="tile" title="{0}"><div class="k">{1}</div><div class="v">{2}{3}</div><div class="s">{4}</div></div>' -f (& $tipOf 'Tiles' $key), (& $e $label), $mark, (& $e $value), (& $e $sub)
+    $stepTone = if ($failed.Count) { 'bad' } elseif ($okSteps.Count -lt $ran.Count) { 'warn' } else { 'ok' }
+    $problemTone = if ($serious.Count) { 'crit' } elseif ($warnings.Count) { 'warn' } elseif ($notes.Count) { 'info' } else { 'ok' }
+    [void]$h.Append(('<section class="card k-sum" id="summary"><h2>{0}Summary</h2><p class="lead">{1}</p><div class="tiles">' -f (Get-ReportGlyph 'sum'), (& $groupTip 'Tiles')))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Result' $result -Sub $(if ($Report.Preview) { 'Nothing was changed' } else { 'Real run' }) -Icon $resultIcon -Tone $resultIcon -Wide))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Duration' (Format-ReportSpan ([timespan]::FromMinutes([Math]::Max(0, $minutes)))) -Sub ('{0} to {1}' -f $started, ([datetime]$Report.Ended).ToString('HH:mm', $invariant)) -Tone 'info'))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Steps' ('{0} of {1} OK' -f $okSteps.Count, $ran.Count) -Sub ('{0} skipped' -f ($steps.Count - $ran.Count)) -Icon $stepTone -Tone $stepTone))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Problems' ([string]$problems.Count) -Sub $problemText -Icon $problemTone -Tone $problemTone))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Space' ('{0:+0.0;-0.0;0.0} GB' -f $change) -Sub 'free space, after against before' -Tone 'aqua'))
+    [void]$h.Append((ConvertTo-ReportTileHtml $Report 'Tiles' 'Restart' $(if ($Report.WillRestart) { 'Yes' } else { 'No' }) -Sub ([string]$Report.RestartText) -Tone 'violet'))
+    [void]$h.Append('</div><div class="grid">')
+
+    # The problems by how serious they are: a ring, and the four counts beside it
+    $severityNames = 'Critical', 'Error', 'Warning', 'Note'
+    $severityClass = @{ Critical = 'e1'; Error = 'e2'; Warning = 'e3'; Note = 'e4' }
+    $perSeverity = @{}
+    foreach ($name in $severityNames) { $perSeverity[$name] = @($problems | Where-Object { $_.Severity -eq $name }).Count }
+    if ($problems.Count -eq 0) { $body = '<p class="allgood">{0}Nothing needs a look.</p>' -f (Get-ReportIcon 'ok') }
+    else {
+        $slices = foreach ($name in $severityNames) {
+            if ($perSeverity[$name] -gt 0) { [pscustomobject]@{ Name = $name; Value = [double]$perSeverity[$name]; Class = $severityClass[$name]; Share = $perSeverity[$name] / [double]$problems.Count } }
+        }
+        $body = '<div class="pie"><div class="ring sm">' + (ConvertTo-PieSvg -Slice @($slices) -Top 'Problems' -Bottom ([string]$problems.Count) -Size 150 -Count) + '</div><div class="leg">'
+        foreach ($name in $severityNames) {
+            $label = Get-ReportLabel $Report 'Severity' $name
+            $body += '<div class="ck" title="{0}"><span class="cn">{1}{2}</span><b>{3}</b></div>' -f (& $e $label.Tip), (Get-ReportIcon $name), (& $e $label.Label), $perSeverity[$name]
+        }
+        $body += '</div></div>'
     }
-    [void]$h.Append(('<section class="card" id="summary"><h2>Summary</h2><p class="lead">{0}</p><div class="tiles">' -f (& $groupTip 'Tiles')))
-    [void]$h.Append((& $tile 'Result' 'Result' $result $(if ($Report.Preview) { 'Nothing was changed' } else { 'Real run' }) $resultIcon))
-    [void]$h.Append((& $tile 'Duration' 'Duration' (Format-ReportSpan ([timespan]::FromMinutes([Math]::Max(0, $minutes)))) ('{0} to {1}' -f $started, ([datetime]$Report.Ended).ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)) ''))
-    [void]$h.Append((& $tile 'Steps' 'Steps' ('{0} of {1} OK' -f $okSteps.Count, $ran.Count) ('{0} skipped' -f ($steps.Count - $ran.Count)) $(if ($failed.Count) { 'bad' } elseif ($okSteps.Count -lt $ran.Count) { 'warn' } else { 'ok' })))
-    [void]$h.Append((& $tile 'Problems' 'Problems' ([string]$problems.Count) $problemText $(if ($serious.Count) { 'crit' } elseif ($warnings.Count) { 'warn' } elseif ($notes.Count) { 'info' } else { 'ok' })))
-    [void]$h.Append((& $tile 'Space' 'Disk space' ('{0:+0.0;-0.0;0.0} GB' -f $change) 'free space, after against before' ''))
-    [void]$h.Append((& $tile 'Restart' 'Restart' $(if ($Report.WillRestart) { 'Yes' } else { 'No' }) ([string]$Report.RestartText) ''))
+    [void]$h.Append((ConvertTo-ReportChartHtml $Report 'Severity' $body -Caption 'What needs a look, by how serious it is.'))
+
+    # How long each step took
+    $items = foreach ($step in $steps) {
+        $took = [double]$step.Minutes
+        @{ Name = [string]$step.Step; Value = $took; Mark = (Get-ReportIcon ([string]$step.Status))
+            Text = $(if ($step.Status -eq 'Skipped') { 'skipped' } else { '{0:N1} min' -f $took })
+            Tip = ('{0}: {1}, {2:N1} min. {3}' -f $step.Step, $step.Status, $took, $step.Note).Trim()
+        }
+    }
+    [void]$h.Append((ConvertTo-ReportChartHtml $Report 'StepTime' (ConvertTo-BarListHtml -Item @($items) -Class 'f1') -Caption 'Minutes each step took.'))
+
+    # How full each drive is now
+    $items = foreach ($after in @($Report.DiskAfter)) {
+        $size = [double]$after.SizeGB
+        $free = [double]$after.FreeGB
+        if ($size -le 0) { continue }
+        $share = 100.0 * $free / $size
+        $tip = '{0} {1:N1} GB free of {2:N1} GB ({3:N1}%).' -f $after.Drive, $free, $size, $share
+        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1
+        if ($before) { $tip += ' Before the run: {0:N1} GB free.' -f [double]$before.FreeGB }
+        @{ Name = [string]$after.Drive; Value = (100.0 - $share); Text = ('{0:N1} GB free' -f $free); Tip = $tip
+            Tone = $(if ($share -lt 5) { 'full' } elseif ($share -lt 10) { 'low' } else { '' })
+        }
+    }
+    [void]$h.Append((ConvertTo-ReportChartHtml $Report 'FreeSpace' (ConvertTo-BarListHtml -Item @($items) -Max 100 -Meter) -Caption 'The used part of each drive, after the run.'))
     [void]$h.Append('</div>')
 
-    [void]$h.Append(('<h3 title="{0}">Steps</h3><div class="scroll"><table class="t" id="tb-Steps"><thead><tr>' -f (& $groupTip 'Steps')))
-    foreach ($key in 'Step', 'Status', 'Minutes', 'Note') {
-        $label = Get-ReportLabel $Report 'Steps' $key
-        [void]$h.Append(('<th{0} title="{1}">{2}</th>' -f $(if ($key -eq 'Minutes') { ' class="num"' } else { '' }), (& $e $label.Tip), (& $e $label.Label)))
+    $rows = foreach ($step in $steps) {
+        [ordered]@{ Step = [string]$step.Step; Status = [string]$step.Status; Minutes = ('{0:N1}' -f [double]$step.Minutes); Note = [string]$step.Note }
     }
-    [void]$h.Append('</tr></thead><tbody>')
-    foreach ($step in $steps) {
-        [void]$h.Append(('<tr><td>{0}</td><td class="st">{1}{2}</td><td class="num">{3}</td><td>{4}</td></tr>' -f (& $e $step.Step), (Get-ReportIcon ([string]$step.Status)), (& $e $step.Status), (Format-Invariant ([double]$step.Minutes) '0.0'), (& $e $step.Note)))
-    }
-    [void]$h.Append('</tbody></table></div>')
+    [void]$h.Append(('<h3 title="{0}">Steps</h3>' -f (& $groupTip 'Steps')))
+    [void]$h.Append((ConvertTo-ReportTableHtml $Report 'Steps' @($rows) -Plain -Id 'tb-Steps'))
 
     $notices = @($Report.Notices | Where-Object { $_ })
     if ($notices.Count -gt 0) {
@@ -5289,7 +6357,7 @@ function ConvertTo-ReportHtml {
     [void]$h.Append("</details></section>`n")
 
     # --- Problems
-    [void]$h.Append('<section class="card" id="problems"><h2>Problems')
+    [void]$h.Append(('<section class="card k-prob{0}" id="problems"><h2>{1}Problems' -f $(if ($problems.Count -eq 0) { ' none' } else { '' }), (Get-ReportGlyph 'prob')))
     if ($problems.Count -gt 1) { [void]$h.Append('<span class="tools"><button type="button" class="xall" data-open="1" title="Opens every problem.">Open all</button><button type="button" class="xall" data-open="0" title="Folds every problem down to its title.">Close all</button></span>') }
     [void]$h.Append('</h2><p class="lead">What needs a look, most serious first. Click a problem for what happened, what it means and what to do about it.</p>')
     if ($problems.Count -eq 0) {
@@ -5297,6 +6365,7 @@ function ConvertTo-ReportHtml {
     }
     else {
         $classOf = @{ Critical = 'crit'; Error = 'bad'; Warning = 'warn'; Note = 'info' }
+        $pillOf = @{ Critical = 'bad'; Error = 'ser'; Warning = 'warn'; Note = 'info' }
         foreach ($problem in $problems) {
             $guide = $null
             if ($problem.Guide -and $Report.Guides.ContainsKey([string]$problem.Guide)) { $guide = $Report.Guides[[string]$problem.Guide] }
@@ -5306,7 +6375,7 @@ function ConvertTo-ReportHtml {
             if ($code.Success) { $search += ' ' + $code.Value }
             # The run's own problems and the serious ones start open; the rest show their title
             $open = if ($problem.Step -or $problem.Severity -in 'Critical', 'Error') { ' open="open"' } else { '' }
-            [void]$h.Append(('<details class="case pc v-{0}" data-title="{1}"{7}><summary>{2}{3}<span class="where" title="{4}">{5} &#183; {6}</span></summary>' -f $classOf[[string]$problem.Severity], (& $e $problem.Title), (Get-ReportIcon ([string]$problem.Severity)), (& $e $problem.Title), (& $tipOf 'Case' 'Where'), (& $e $problem.Severity), (& $e $problem.Where), $open))
+            [void]$h.Append(('<details class="case pc v-{0}" data-title="{1}"{7}><summary>{2}{3}<span class="where" title="{4}"><span class="pill p-{8}">{5}</span>{6}</span></summary>' -f $classOf[[string]$problem.Severity], (& $e $problem.Title), (Get-ReportIcon ([string]$problem.Severity)), (& $e $problem.Title), (& $tipOf 'Case' 'Where'), (& $e $problem.Severity), (& $e $problem.Where), $open, $pillOf[[string]$problem.Severity]))
             [void]$h.Append((ConvertTo-ReportGuideHtml -Report $Report -Detail @($problem.Details) -Guide $guide -Search $search))
             [void]$h.Append('</details>')
         }
@@ -5315,9 +6384,23 @@ function ConvertTo-ReportHtml {
     [void]$h.Append("</section>`n")
 
     # --- Disk use
-    [void]$h.Append('<section class="card" id="disk"><h2>Disk use</h2><p class="lead">How full each fixed drive is, and which folders take the space.</p>')
+    [void]$h.Append(('<section class="card k-disk" id="disk"><h2>{0}Disk use</h2><p class="lead">How full each fixed drive is, and which folders take the space.</p>' -f (Get-ReportGlyph 'disk')))
     $volumes = @($Report.DiskUse | Where-Object { $_ })
     if ($volumes.Count -eq 0) { [void]$h.Append(('<p class="none">{0}</p>' -f (& $e $(if ($Report.DiskUseNote) { $Report.DiskUseNote } else { 'Not collected in this run.' })))) }
+    if ($volumes.Count -gt 1) {
+        # Every drive on one scale: what is used and what is free
+        $items = foreach ($volume in $volumes) {
+            $size = [double]$volume.Size
+            $free = [double]$volume.Free
+            $used = [Math]::Max(0.0, $size - $free)
+            $name = [string]$volume.Drive
+            if ($volume.Label) { $name += ' ' + $volume.Label }
+            @{ Name = $name; Value = @($used, $free); Text = ('{0} free' -f (Format-Size $free))
+                Tip = ('{0}: {1} used and {2} free of {3}' -f $name, (Format-Size $used), (Format-Size $free), (Format-Size $size))
+            }
+        }
+        [void]$h.Append('<div class="grid">' + (ConvertTo-ReportChartHtml $Report 'Drives' (ConvertTo-BarListHtml -Item @($items) -Series 'Used', 'Free' -Class 'f1', 'fn') -Caption 'The drives on one scale: the longer the bar, the bigger the drive.' -Size 'w3') + '</div>')
+    }
     $first = $true
     foreach ($volume in $volumes) {
         $size = [double]$volume.Size
@@ -5407,55 +6490,130 @@ function ConvertTo-ReportHtml {
     }
     [void]$h.Append("</section>`n")
 
-    # --- Machine
-    [void]$h.Append('<section class="card" id="machine"><h2>Machine</h2><p class="lead">The hardware, how Windows is set up, and a snapshot of what it was doing. Hold the mouse on any label for a description.</p>')
+    # --- Machine: an overview, then one tab for each group of the inventory
+    [void]$h.Append(('<section class="card k-mach" id="machine"><h2>{0}Machine</h2><p class="lead">The hardware, how Windows is set up, and a snapshot of what it was doing. Hold the mouse on any label for a description; click a column heading to sort a table.</p>' -f (Get-ReportGlyph 'mach')))
     $inventory = $Report.Inventory
     if (-not $inventory) { [void]$h.Append(('<p class="none">{0}</p>' -f (& $e $(if ($Report.InventoryNote) { $Report.InventoryNote } else { 'Not collected in this run.' })))) }
     else {
-        foreach ($name in $ReportSections) {
-            if (-not $Report.Catalog.ContainsKey($name)) { continue }
-            if ($Report.Catalog[$name].IsTable) {
-                if ($inventory.Tables -and $inventory.Tables.Contains($name)) { [void]$h.Append((ConvertTo-ReportTableHtml $Report $name @($inventory.Tables[$name]))) }
+        $tabs = New-Object System.Collections.Generic.List[object]
+        $overview = ConvertTo-MachineOverviewHtml -Report $Report
+        if ($overview) {
+            $tab = @{ Id = 'm-overview'; Title = 'Overview'; Tip = 'The machine at a glance: what it is, how busy it is, how it is protected and what is installed.'; Html = $overview }
+            $tabs.Add($tab)
+        }
+        foreach ($group in $ReportGroups) {
+            $part = New-Object Text.StringBuilder
+            foreach ($name in $group.Sections) {
+                if (-not $Report.Catalog.ContainsKey($name)) { continue }
+                if ($Report.Catalog[$name].IsTable) {
+                    if ($inventory.Tables -and $inventory.Tables.Contains($name)) { [void]$part.Append((ConvertTo-ReportTableHtml $Report $name @($inventory.Tables[$name]))) }
+                }
+                elseif ($inventory.Fields -and $inventory.Fields.Contains($name)) {
+                    $fields = ConvertTo-ReportFieldHtml $Report $name $inventory.Fields[$name]
+                    if ($fields) { [void]$part.Append(('<h3 title="{0}">{1}</h3>{2}' -f (& $groupTip $name), (& $e $Report.Catalog[$name].Title), $fields)) }
+                }
             }
-            elseif ($inventory.Fields -and $inventory.Fields.Contains($name)) {
-                $fields = ConvertTo-ReportFieldHtml $Report $name $inventory.Fields[$name]
-                if ($fields) { [void]$h.Append(('<h3 title="{0}">{1}</h3>{2}' -f (& $groupTip $name), (& $e $Report.Catalog[$name].Title), $fields)) }
-            }
+            if ($part.Length -eq 0) { continue }
+            $tab = @{ Id = 'm-' + $group.Id; Title = [string]$group.Title; Tip = [string]$group.Tip; Html = $part.ToString() }
+            $tabs.Add($tab)
+        }
+        if ($tabs.Count -eq 0) { [void]$h.Append('<p class="none">Nothing could be read about this machine.</p>') }
+        if ($tabs.Count -gt 1) {
+            [void]$h.Append('<div class="tabs">')
+            foreach ($tab in $tabs) { [void]$h.Append(('<a href="#{0}" data-tab="{0}" title="{1}">{2}</a>' -f $tab.Id, (& $e $tab.Tip), (& $e $tab.Title))) }
+            [void]$h.Append('<a href="#machine" data-tab="all" title="Every group, one under the other.">Everything</a></div>')
+        }
+        foreach ($tab in $tabs) {
+            [void]$h.Append(('<div class="tabp" id="{0}"><h3 class="gh" title="{1}">{2}</h3>{3}</div>' -f $tab.Id, (& $e $tab.Tip), (& $e $tab.Title), $tab.Html))
         }
     }
     [void]$h.Append("</section>`n")
 
     # --- Event history
-    [void]$h.Append('<section class="card" id="history"><h2>Event history</h2><p class="lead">The critical, error and warning events of this machine: from the live event logs, from the archives Win-Maint keeps (each run saves the logs before it clears them) and from archives Windows made itself. The same event is listed once, with how often it happened.</p>')
+    [void]$h.Append(('<section class="card k-hist" id="history"><h2>{0}Event history</h2><p class="lead">The critical, error and warning events of this machine: from the live event logs, from the archives Win-Maint keeps (each run saves the logs before it clears them) and from archives Windows made itself. The same event is listed once, with how often it happened.</p>' -f (Get-ReportGlyph 'hist')))
     $events = $Report.Events
     if (-not $events) { [void]$h.Append(('<p class="none">{0}</p>' -f (& $e $(if ($Report.EventsNote) { $Report.EventsNote } else { 'Not collected in this run.' })))) }
     else {
         $groups = @($events.Groups | Where-Object { $_ })
         $period = if ($events.First) { '{0} to {1}' -f (Format-ReportDate $events.First -DateOnly), (Format-ReportDate $events.Last -DateOnly) } else { 'No events found' }
-        $fields = [ordered]@{
-            Period = $period; Critical = ('{0:N0}' -f $events.Counts.Critical); Error = ('{0:N0}' -f $events.Counts.Error); Warning = ('{0:N0}' -f $events.Counts.Warning)
-            Kinds = ('{0:N0}' -f ($groups.Count + [int]$events.More)); Sources = ('{0:N0}' -f $events.FilesRead)
-        }
-        [void]$h.Append((ConvertTo-ReportFieldHtml $Report 'History' $fields))
+        $critical = [double]$events.Counts.Critical
+        $errors = [double]$events.Counts.Error
+        $warned = [double]$events.Counts.Warning
+        [void]$h.Append('<div class="tiles">')
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Period' $period -Sub 'oldest to newest event' -Tone 'orange' -Wide -Small))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Critical' ('{0:N0}' -f $critical) -Icon $(if ($critical -gt 0) { 'crit' } else { 'ok' }) -Tone $(if ($critical -gt 0) { 'crit' } else { 'ok' })))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Error' ('{0:N0}' -f $errors) -Icon $(if ($errors -gt 0) { 'bad' } else { 'ok' }) -Tone $(if ($errors -gt 0) { 'bad' } else { 'ok' })))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Warning' ('{0:N0}' -f $warned) -Icon $(if ($warned -gt 0) { 'warn' } else { 'ok' }) -Tone $(if ($warned -gt 0) { 'warn' } else { 'ok' })))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Kinds' ('{0:N0}' -f ($groups.Count + [int]$events.More)) -Sub ('{0:N0} listed below' -f $groups.Count) -Tone 'info'))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Sources' ('{0:N0}' -f $events.FilesRead) -Sub 'logs and archives' -Tone 'info'))
+        [void]$h.Append('</div><div class="grid">')
+
+        $levelSeries = 'Critical', 'Errors', 'Warnings'
+        $levelClass = 'fe1', 'fe2', 'fe3'
         $chart = ConvertTo-TimelineSvg -Days $events.Days
         if ($chart) {
-            [void]$h.Append('<h3 title="How many events were written over time. A sudden rise shows when a problem started.">Events over time</h3>' + $chart)
-            [void]$h.Append('<p class="key"><span><svg class="sw" viewBox="0 0 10 10" aria-hidden="true"><rect class="e1" width="10" height="10" rx="2"/></svg>Critical</span><span><svg class="sw" viewBox="0 0 10 10" aria-hidden="true"><rect class="e2" width="10" height="10" rx="2"/></svg>Error</span><span><svg class="sw" viewBox="0 0 10 10" aria-hidden="true"><rect class="e3" width="10" height="10" rx="2"/></svg>Warning</span></p>')
+            $timeline = Get-TimelineBucket -Days $events.Days
+            $what = @{ day = ''; week = 'Week of '; month = 'Month of ' }[[string]$timeline.Unit]
+            $rows = foreach ($bucket in @($timeline.Buckets)) {
+                if (($bucket.Counts[0] + $bucket.Counts[1] + $bucket.Counts[2]) -le 0) { continue }
+                [ordered]@{ Start = ($what + $bucket.Start.ToString('yyyy-MM-dd', $invariant)); Critical = ('{0:N0}' -f $bucket.Counts[0]); Error = ('{0:N0}' -f $bucket.Counts[1]); Warning = ('{0:N0}' -f $bucket.Counts[2]) }
+            }
+            $body = $chart + (ConvertTo-ReportKeyHtml -Name $levelSeries -Class $levelClass) + (ConvertTo-ReportTableHtml $Report 'Timeline' @($rows))
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'Timeline' $body -Caption ('Events in each {0}: the critical ones at the bottom, the errors on them, the warnings on top.' -f $timeline.Unit) -Size 'w3'))
         }
+
+        # Who wrote the events, and into which log: the listed kinds of event added up
+        $perSource = @{}
+        $perLog = @{}
+        foreach ($group in $groups) {
+            $level = [Math]::Max(1, [Math]::Min(3, [int]$group.Level))
+            foreach ($pair in @(@($perSource, [string]$group.Provider), @($perLog, [string]$group.Log))) {
+                $map = $pair[0]
+                $name = [string]$pair[1]
+                if (-not $name) { continue }
+                if (-not $map.ContainsKey($name)) { $map[$name] = @(0.0, 0.0, 0.0) }
+                $map[$name][$level - 1] += [double]$group.Count
+            }
+        }
+        $stacked = {
+            param($map, $most)
+            $all = foreach ($name in @($map.Keys)) {
+                $parts = $map[$name]
+                $sum = $parts[0] + $parts[1] + $parts[2]
+                @{ Name = ($name -replace '^Microsoft-Windows-', ''); Value = $parts; Sum = $sum; Text = ('{0:N0}' -f $sum)
+                    Tip = ('{0}: {1:N0} critical, {2:N0} errors, {3:N0} warnings' -f $name, $parts[0], $parts[1], $parts[2])
+                }
+            }
+            return @($all | Sort-Object @{ Expression = { [double]$_.Sum }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First $most)
+        }
+        $items = @(& $stacked $perSource 8)
+        if ($items.Count -gt 0) {
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'TopSources' (ConvertTo-BarListHtml -Item $items -Series $levelSeries -Class $levelClass) -Caption 'Events of the kinds listed below, by who wrote them.' -Size 'w2'))
+        }
+        $items = @(& $stacked $perLog 6)
+        if ($items.Count -gt 0) {
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'ByLog' (ConvertTo-BarListHtml -Item $items -Series $levelSeries -Class $levelClass) -Caption 'The same events, by the log they are in.'))
+        }
+        [void]$h.Append('</div>')
+
         [void]$h.Append((ConvertTo-ReportTableHtml $Report 'Sources' @($events.Sources)))
         if ($groups.Count -gt 0) {
-            [void]$h.Append(('<h3 title="{0}">Events, most serious and newest first</h3>' -f (& $groupTip 'Events')))
+            [void]$h.Append(('<h3 title="{0}">Events</h3>' -f (& $groupTip 'Events')))
             [void]$h.Append('<div class="chips"><label title="Show or hide the critical events."><input type="checkbox" class="evl" value="1" checked="checked" /> Critical</label><label title="Show or hide the errors."><input type="checkbox" class="evl" value="2" checked="checked" /> Errors</label><label title="Show or hide the warnings."><input type="checkbox" class="evl" value="3" checked="checked" /> Warnings</label>')
-            [void]$h.Append(('<input class="flt" id="evq" type="search" placeholder="Filter by source, ID or text" title="Type to show only the events that contain the text." /> <span class="none"><span id="evn">{0}</span> shown</span></div>' -f $groups.Count))
+            [void]$h.Append('<input class="flt" id="evq" type="search" placeholder="Filter by source, ID or text" title="Type to show only the events that contain the text." />')
+            [void]$h.Append('<label class="gap" for="evs" title="The order of the list.">Order</label><select class="sel" id="evs" title="The order of the list."><option value="sev">Most serious first</option><option value="new">Newest first</option><option value="cnt">Most frequent first</option><option value="src">By source</option></select>')
+            [void]$h.Append(('<span class="gap"><span id="evn">{0}</span> shown</span></div>' -f $groups.Count))
             [void]$h.Append('<div class="evh">')
             foreach ($column in @(@('x1', 'Level'), @('x2', 'Last'), @('x3', 'Count'), @('x4', 'Source'), @('x5', 'Id'), @('x6', 'What'))) {
                 $label = Get-ReportLabel $Report 'Events' $column[1]
                 [void]$h.Append(('<span class="{0}" title="{1}">{2}</span>' -f $column[0], (& $e $label.Tip), (& $e $label.Label)))
             }
-            [void]$h.Append('</div>')
+            [void]$h.Append('</div><div id="evlist">')
             $levelName = @{ 1 = 'Critical'; 2 = 'Error'; 3 = 'Warning' }
             $levelIcon = @{ 1 = 'crit'; 2 = 'bad'; 3 = 'warn' }
-            foreach ($group in $groups) {
+            # The most serious first and, within a level, the newest first: the order the list's own 'Order' box starts with
+            $ordered = @($groups | Sort-Object @{ Expression = { [int]$_.Level } }, @{ Expression = { $_.Last }; Descending = $true })
+            foreach ($group in $ordered) {
                 $guide = Get-EventGuide $Report.Guides $group.Provider $group.Id
                 $message = [string]$group.Message
                 $firstLine = ($message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
@@ -5463,15 +6621,16 @@ function ConvertTo-ReportHtml {
                 if ($what.Length -gt 130) { $what = $what.Substring(0, 127) + '...' }
                 if ($guide -and $guide.Flag -eq 'benign') { $what += ' (usually harmless)' }
                 $shown = if ($guide) { $guide } else { $Report.Guides['e:generic'] }
-                $level = [int]$group.Level
+                $level = [Math]::Max(1, [Math]::Min(3, [int]$group.Level))
                 $caseTitle = 'Windows event {0} from {1} ({2})' -f $group.Id, $group.Provider, $levelName[$level]
                 if ($guide) { $caseTitle += ': ' + $guide.Title }
-                [void]$h.Append(('<details class="ev case" data-l="{0}" data-title="{1}"><summary><span class="x1">{2}{3}</span><span class="x2">{4}</span><span class="x3">{5:N0}</span><span class="x4">{6}</span><span class="x5">{7}</span><span class="x6">{8}</span></summary><div class="body">' -f $level, (& $e $caseTitle), (Get-ReportIcon $levelIcon[$level]), $levelName[$level], (Format-ReportDate $group.Last), $group.Count, (& $e $group.Provider), $group.Id, (& $e $what)))
+                [void]$h.Append(('<details class="ev case l{0}" data-l="{0}" data-n="{9}" data-d="{4}" data-s="{6}" data-title="{1}"><summary><span class="x1">{2}{3}</span><span class="x2">{4}</span><span class="x3">{5:N0}</span><span class="x4">{6}</span><span class="x5">{7}</span><span class="x6">{8}</span></summary><div class="body">' -f $level, (& $e $caseTitle), (Get-ReportIcon $levelIcon[$level]), $levelName[$level], (Format-ReportDate $group.Last), $group.Count, (& $e $group.Provider), $group.Id, (& $e $what), (Format-Invariant ([double]$group.Count) '0')))
                 $facts = [ordered]@{ First = (Format-ReportDate $group.First); Last = (Format-ReportDate $group.Last); Count = ('{0:N0}' -f $group.Count); Log = $group.Log }
                 [void]$h.Append((ConvertTo-ReportFieldHtml $Report 'Events' $facts))
                 [void]$h.Append((ConvertTo-ReportGuideHtml -Report $Report -Detail @($message) -Guide $shown -Search ('Windows event {0} {1}' -f $group.Id, $group.Provider)))
                 [void]$h.Append('</div></details>')
             }
+            [void]$h.Append('</div>')
             if ([int]$events.More -gt 0) { [void]$h.Append(('<p class="hint">{0:N0} more kinds of event, all rarer or older than the ones listed, are not shown.</p>' -f $events.More)) }
         }
         $remarks = @($events.Notes | Where-Object { $_ })
@@ -5480,7 +6639,7 @@ function ConvertTo-ReportHtml {
     [void]$h.Append("</section>`n")
 
     # --- Log
-    [void]$h.Append('<section class="card" id="log"><h2>Log<span class="tools"><button type="button" class="xall" data-open="1" title="Opens the log of every step.">Open all</button><button type="button" class="xall" data-open="0" title="Folds the log of every step.">Close all</button></span></h2><p class="lead">Everything the run wrote, step by step, in the colours of the console.</p>')
+    [void]$h.Append(('<section class="card k-log" id="log"><h2>{0}Log<span class="tools"><button type="button" class="xall" data-open="1" title="Opens the log of every step.">Open all</button><button type="button" class="xall" data-open="0" title="Folds the log of every step.">Close all</button></span></h2><p class="lead">Everything the run wrote, step by step, in the colours of the console.</p>' -f (Get-ReportGlyph 'log')))
     $statusOf = @{}
     foreach ($step in $steps) { $statusOf[[string]$step.Step] = [string]$step.Status }
     $sections = @($Report.Log | Where-Object { $_ })
@@ -5514,8 +6673,11 @@ function ConvertTo-ReportHtml {
     [void]$h.Append(('<p class="foot">Made by Win-Maint {0} on {1}. The Ask AI buttons open the assistant you choose with a question about one problem; computer and user names, addresses and account numbers are taken out of it first, and nothing leaves this computer until you click one. &#169; David Andrews.</p>' -f (& $e $Report.Version), (& $e (Format-ReportDate $Report.Ended))))
     [void]$h.Append("</div>`n")
 
+    # What the page's script needs to know: the system (for the Ask AI question), how this
+    # system writes a decimal (to sort the numbers in the tables) and the names to take out
     $pairs = @($Report.Scrub | Where-Object { $_ } | ForEach-Object { '[{0},{1}]' -f (ConvertTo-JsString ([string]$_[0])), (ConvertTo-JsString ([string]$_[1])) }) -join ','
-    [void]$h.Append("<script>//<![CDATA[`nwindow.WM={sys:" + (ConvertTo-JsString ([string]$Report.System)) + ',scrub:[' + $pairs + "]};`n" + $ReportScriptText + "`n//]]></script>`n</body>`n</html>`n")
+    $decimal = [string][Globalization.CultureInfo]::CurrentCulture.NumberFormat.NumberDecimalSeparator
+    [void]$h.Append("<script>//<![CDATA[`nwindow.WM={sys:" + (ConvertTo-JsString ([string]$Report.System)) + ',dec:' + (ConvertTo-JsString $decimal) + ',scrub:[' + $pairs + "]};`n" + $ReportScriptText + "`n//]]></script>`n</body>`n</html>`n")
     return $h.ToString()
 }
 
@@ -7189,6 +8351,7 @@ function Write-RunReport {
     try {
         if (-not $ReportCatalog) { $script:ReportCatalog = ConvertFrom-ReportCatalog $ReportCatalogText }
         if (-not $ReportGuides) { $script:ReportGuides = ConvertFrom-ReportGuide $ReportGuideText }
+        if (-not $ReportTones) { $script:ReportTones = ConvertFrom-ReportTone $ReportToneText }
 
         $logFile = Join-Path $RunLogFolder 'Win-Maint.log'
         $log = @()
@@ -7268,7 +8431,7 @@ function Write-RunReport {
         $notes = New-Object System.Collections.Generic.List[string]
         foreach ($note in @($ReportNotes | Select-Object -Unique)) { $notes.Add([string]$note) }
         $report = @{
-            Catalog = $ReportCatalog; Guides = $ReportGuides; Missing = (New-Object System.Collections.Generic.List[string])
+            Catalog = $ReportCatalog; Guides = $ReportGuides; Tones = $ReportTones; Missing = (New-Object System.Collections.Generic.List[string])
             Computer = [string]$Platform.ComputerName; System = $system
             Started = $Started; Ended = (Get-Date); Preview = $preview
             Interface = $(if ($UiEvents) { 'The Win-Maint window' } else { 'A console' }); User = $user

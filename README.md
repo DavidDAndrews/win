@@ -93,8 +93,9 @@ Windows image in that folder is moved to `C:\Win-Maint`, which uses it.
 5. **Disk Cleanup.** Windows' own Disk Cleanup, for what only it can remove.
 6. **Report.** `Win-Maint-Report.html` in `C:\Win-Maint\Logs`: what the run did, what it found,
    the machine's hardware and configuration, disk use and the event history, with plain
-   explanations and the steps to take. It opens when the run ends, or at the next sign-in when
-   the machine restarted.
+   explanations and the steps to take. One page in colour, with charts, tables that sort,
+   group and filter, and a light and a dark mode. It opens when the run ends, or at the next
+   sign-in when the machine restarted.
 
 A step that a Windows version cannot do is reported as skipped, with the reason. A step that
 fails does not stop the run.
