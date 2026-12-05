@@ -11,11 +11,12 @@
 
     Run it in a desktop session of a test machine, not elevated: over winrdp with as_user, as
     powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File <this file>. The window
-    shows on that desktop for about fifteen seconds.
+    shows on that desktop for about fifteen seconds. -Width is the width of that window: give
+    1000 and 640 as well, for the event list as a narrow window shows it ("event text column").
 .EXAMPLE
     Test-ReportInIE.ps1 -Page C:\Win-Maint\Logs\2026-12-05_0248\Win-Maint-Report.html -Out C:\Users\Public\Win-Maint-test
 #>
-param([string]$Page = "$env:PUBLIC\Win-Maint-test\report.html", [string]$Out = "$env:PUBLIC\Win-Maint-test")
+param([string]$Page = "$env:PUBLIC\Win-Maint-test\report.html", [string]$Out = "$env:PUBLIC\Win-Maint-test", [int]$Width = 1320)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace WmTest -Name Dpi -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
@@ -26,7 +27,7 @@ $script:done = $false
 $form = New-Object Windows.Forms.Form
 $form.Text = 'Win-Maint IE test'
 $form.StartPosition = 'Manual'
-$form.Left = 0; $form.Top = 0; $form.Width = 1320; $form.Height = 1400
+$form.Left = 0; $form.Top = 0; $form.Width = $Width; $form.Height = 1400
 $form.TopMost = $true
 $wb = New-Object Windows.Forms.WebBrowser
 $wb.Dock = 'Fill'
@@ -114,6 +115,11 @@ $log.Add('filter: ' + (Js '(function () { var f = document.querySelector("#bar-t
 $log.Add('events shown: ' + (Js 'wmT.vis("#evlist details.ev")'))
 $log.Add('order by count: ' + (Js '(function () { var s = document.getElementById("evs"); s.value = "cnt"; wmT.fire(s, "change"); var e = document.querySelector("#evlist details.ev"); return e.getAttribute("data-s") + " x " + e.getAttribute("data-n"); })()'))
 $log.Add('event row: ' + (Js 'wmT.box("#evlist details.ev summary")') + ', x4 ' + (Js 'wmT.box("#evlist details.ev .x4")') + ', x6 ' + (Js 'wmT.box("#evlist details.ev .x6")'))
+# The text column of the event list must stay readable in a narrow window: at least 300 px,
+# or most of its row
+$log.Add('event text column: ' + (Js '(function () { var a = document.querySelectorAll("#evlist details.ev > summary"), m = null, i, x, xw, rw; for (i = 0; i < a.length; i++) { x = a[i].querySelector(".x6"); rw = a[i].getBoundingClientRect().width; if (!x || !rw) { continue; } xw = x.getBoundingClientRect().width; if (!m || xw < m[0]) { m = [xw, rw]; } } if (!m) { return "no rows"; } return "narrowest " + Math.round(m[0]) + " px in a row of " + Math.round(m[1]) + " px: " + (m[0] < Math.min(300, 0.6 * m[1]) ? "TOO NARROW" : "ok") + "; tallest row " + (function () { var h = 0, k; for (k = 0; k < a.length; k++) { h = Math.max(h, a[k].getBoundingClientRect().height); } return Math.round(h); })() + " px"; })()'))
+[void](Js 'wmT.top("#evlist")')
+Shot 'events'
 [void](Js 'wmT.top("#history")')
 Shot 'history'
 [void](Js 'wmT.top("#disk")')

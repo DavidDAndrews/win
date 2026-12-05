@@ -357,6 +357,13 @@ $CleanMgrSlot = 99
 $CleanMgrMinutes = 60
 $CleanMgrWakeSeconds = 45
 $CleanMgrIdleMinutes = 8
+# What counts as Disk Cleanup doing something (Test-CleanMgrBusy): Io, file operations of its
+# own per second; HelperCpu, the part of one processor Windows' servicing uses for it; OwnCpu,
+# the part of one processor it uses itself. Its window, sitting there with nothing going on,
+# was seen to use 1 to 2 per cent of a processor and to make no file operation at all
+# (2026-12-05). So its own processor time counts only when it is far more than a window needs
+# to draw itself; counted from the first second, it kept the guard from ever acting.
+$CleanMgrBusy = @{ Io = 1.0; HelperCpu = 0.01; OwnCpu = 0.25 }
 $CleanMgrHandlers = @(
     'Active Setup Temp Folders', 'BranchCache', 'Downloaded Program Files', 'Internet Cache Files',
     'Memory Dump Files', 'Old ChkDsk Files', 'Previous Installations',
@@ -2738,15 +2745,77 @@ function Invoke-WindowsUpdate {
     else { $script:StepNote = $notes -join '; ' }
 }
 
-function Get-CleanMgrActivity {
-    # The processor seconds used so far by Disk Cleanup and by what works for it (Windows'
-    # servicing, for the update cleanup). While the number grows, it is not stuck.
-    $sum = 0.0
-    foreach ($item in @(Get-Process -Name cleanmgr, DismHost, TiWorker, TrustedInstaller -ErrorAction SilentlyContinue)) {
-        try { $sum += $item.TotalProcessorTime.TotalSeconds }
-        catch { Write-Verbose ('No processor time for {0}: {1}' -f $item.ProcessName, $_.Exception.Message) }
+function Get-ProcessIoCount {
+    # The read, write and other file operations a process has made so far, added up
+    # (GetProcessIoCounters), or -1 where Windows does not say.
+    param([System.Diagnostics.Process]$Process)
+    try {
+        if (-not ('WinMaint.ProcessIo' -as [type])) {
+            Add-Type -Namespace WinMaint -Name ProcessIo -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct IoCounters {
+    public ulong ReadOperations;
+    public ulong WriteOperations;
+    public ulong OtherOperations;
+    public ulong ReadBytes;
+    public ulong WriteBytes;
+    public ulong OtherBytes;
+}
+[DllImport("kernel32.dll", SetLastError = true)] public static extern bool GetProcessIoCounters(IntPtr process, out IoCounters counters);
+public static double Operations(IntPtr process) {
+    IoCounters counters;
+    if (!GetProcessIoCounters(process, out counters)) { return -1; }
+    return (double)counters.ReadOperations + (double)counters.WriteOperations + (double)counters.OtherOperations;
+}
+'@
+        }
+        return [WinMaint.ProcessIo]::Operations($Process.Handle)
     }
-    return $sum
+    catch {
+        Write-Verbose ('No file operation count for process {0}: {1}' -f $Process.Id, $_.Exception.Message)
+        return -1
+    }
+}
+
+function Get-CleanMgrActivity {
+    # One look at Disk Cleanup and at what works for it (Windows' servicing, for the update
+    # cleanup). Own: the processor seconds cleanmgr has used. Io: the file operations it has
+    # made, -1 when Windows does not say. Helpers: the processor seconds of the servicing
+    # processes. Processes: which of them are running. Test-CleanMgrBusy compares two looks.
+    $own = 0.0
+    $helpers = 0.0
+    $io = 0.0
+    $ids = @()
+    foreach ($item in @(Get-Process -Name cleanmgr, DismHost, TiWorker, TrustedInstaller -ErrorAction SilentlyContinue | Sort-Object Id)) {
+        $ids += $item.Id
+        $seconds = 0.0
+        try { $seconds = $item.TotalProcessorTime.TotalSeconds }
+        catch { Write-Verbose ('No processor time for {0}: {1}' -f $item.ProcessName, $_.Exception.Message) }
+        if ($item.ProcessName -eq 'cleanmgr') {
+            $own += $seconds
+            $count = Get-ProcessIoCount -Process $item
+            if ($count -lt 0 -or $io -lt 0) { $io = -1.0 } else { $io += $count }
+        }
+        else { $helpers += $seconds }
+        $item.Dispose()
+    }
+    return [pscustomobject]@{ Own = $own; Io = $io; Helpers = $helpers; Processes = ($ids -join ',') }
+}
+
+function Test-CleanMgrBusy {
+    # Pure. Whether Disk Cleanup did something between two looks (Get-CleanMgrActivity) that
+    # are $Seconds apart: one of its processes came or went, Windows' servicing used processor
+    # time, it made file operations, or it used far more processor time than a window that
+    # only draws itself ($CleanMgrBusy has the numbers). Where Windows gives no count of file
+    # operations, any processor time of its own counts, which is how the guard worked at first.
+    param($Before, $After, [double]$Seconds, [hashtable]$Limit = $CleanMgrBusy)
+    if ($null -eq $Before -or $null -eq $After -or $Seconds -le 0) { return $false }
+    if ([string]$After.Processes -ne [string]$Before.Processes) { return $true }
+    if ((($After.Helpers - $Before.Helpers) / $Seconds) -ge $Limit.HelperCpu) { return $true }
+    $ownRate = ($After.Own - $Before.Own) / $Seconds
+    if ($Before.Io -lt 0 -or $After.Io -lt 0) { return ($ownRate -ge $Limit.HelperCpu) }
+    if ((($After.Io - $Before.Io) / $Seconds) -ge $Limit.Io) { return $true }
+    return ($ownRate -ge $Limit.OwnCpu)
 }
 
 function Send-WindowWake {
@@ -2794,6 +2863,55 @@ public static int Wake(int processId) {
     }
 }
 
+function Wait-CleanMgr {
+    # Waits for Disk Cleanup to end, and watches it meanwhile. cleanmgr shows a window of its
+    # own for every drive, and that window has been seen to stop until it was clicked (David,
+    # 2026-12-05). So this does not just wait: every five seconds it looks at what Disk Cleanup
+    # and Windows' servicing have done since the last look. Each time that was nothing for
+    # $WakeSeconds, the window is given the focus; when nothing has happened for $IdleMinutes,
+    # or after $Minutes in all, it is stopped. Returns State (Ended, Idle or TooLong) and Wakes,
+    # how often the window was given the focus.
+    param(
+        [System.Diagnostics.Process]$Process,
+        [double]$Minutes = $CleanMgrMinutes,
+        [double]$WakeSeconds = $CleanMgrWakeSeconds,
+        [double]$IdleMinutes = $CleanMgrIdleMinutes
+    )
+    $deadline = (Get-Date).AddMinutes($Minutes)
+    $look = Get-CleanMgrActivity
+    $lookAt = Get-Date
+    $quietSince = $lookAt
+    $wokenAt = $lookAt
+    $wakes = 0
+    $woken = $false
+    while (-not $Process.WaitForExit(5000)) {
+        $next = Get-CleanMgrActivity
+        $nextAt = Get-Date
+        # The look after a wake shows what the wake made the window do (it is drawn again),
+        # so it is not counted. A window that really went on shows that in the look after.
+        $busy = (-not $woken) -and (Test-CleanMgrBusy -Before $look -After $next -Seconds ($nextAt - $lookAt).TotalSeconds)
+        $look = $next
+        $lookAt = $nextAt
+        $woken = $false
+        if ($busy) { $quietSince = $nextAt; $wokenAt = $nextAt }
+        $state = ''
+        if ($nextAt -gt $deadline) { $state = 'TooLong' }
+        elseif (($nextAt - $quietSince).TotalMinutes -ge $IdleMinutes) { $state = 'Idle' }
+        if ($state) {
+            Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue
+            return [pscustomobject]@{ State = $state; Wakes = $wakes }
+        }
+        if (($nextAt - $wokenAt).TotalSeconds -ge $WakeSeconds) {
+            $wokenAt = $nextAt
+            $wakes++
+            $woken = $true
+            $windows = Send-WindowWake -ProcessId $Process.Id
+            if ($wakes -eq 1) { Write-Info ('Disk Cleanup has done nothing for {0} seconds; its window gets the focus ({1} found).' -f $WakeSeconds, $windows) Yellow }
+        }
+    }
+    return [pscustomobject]@{ State = 'Ended'; Wakes = $wakes }
+}
+
 function Invoke-CleanMgr {
     $exe = Join-Path $env:windir 'System32\cleanmgr.exe'
     if (-not (Test-Path -LiteralPath $exe)) {
@@ -2812,37 +2930,16 @@ function Invoke-CleanMgr {
     }
     Set-UiProgress -Activity 'Disk Cleanup' -Status 'cleanmgr is running; it may show its own window'
     $process = Start-Process -FilePath $exe -ArgumentList ('/sagerun:{0}' -f $CleanMgrSlot) -PassThru
-    # cleanmgr shows a window of its own for every drive, and that window has been seen to
-    # stop until it was clicked (David, 2026-12-05). So this does not just wait: each time
-    # Disk Cleanup and Windows' servicing have used no processor time for
-    # $CleanMgrWakeSeconds, its window is given the focus; when nothing has happened for
-    # $CleanMgrIdleMinutes it is stopped, and the run goes on.
-    $deadline = (Get-Date).AddMinutes($CleanMgrMinutes)
-    $used = Get-CleanMgrActivity
-    $quietSince = Get-Date
-    $wokenAt = $quietSince
-    $wakes = 0
-    while (-not $process.WaitForExit(5000)) {
-        $now = Get-CleanMgrActivity
-        if ([Math]::Abs($now - $used) -gt 0.05) { $used = $now; $quietSince = Get-Date; $wokenAt = $quietSince }
-        if ((Get-Date) -gt $deadline) {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            Set-StepOutcome -Status Warning -Note ('cleanmgr still running after {0} minutes; stopped' -f $CleanMgrMinutes)
-            return
-        }
-        if (((Get-Date) - $quietSince).TotalMinutes -ge $CleanMgrIdleMinutes) {
-            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-            Set-StepOutcome -Status Warning -Note ('cleanmgr did nothing for {0} minutes; stopped' -f $CleanMgrIdleMinutes)
-            return
-        }
-        if (((Get-Date) - $wokenAt).TotalSeconds -ge $CleanMgrWakeSeconds) {
-            $wokenAt = Get-Date
-            $wakes++
-            $windows = Send-WindowWake -ProcessId $process.Id
-            if ($wakes -eq 1) { Write-Info ('Disk Cleanup has done nothing for {0} seconds; its window gets the focus ({1} found).' -f $CleanMgrWakeSeconds, $windows) Yellow }
-        }
+    $watch = @(Wait-CleanMgr -Process $process) | Select-Object -Last 1
+    if ($watch.State -eq 'TooLong') {
+        Set-StepOutcome -Status Warning -Note ('cleanmgr still running after {0} minutes; stopped' -f $CleanMgrMinutes)
+        return
     }
-    if ($wakes -gt 0) { Write-Info ('Disk Cleanup went on after its window was given the focus {0} time(s).' -f $wakes) Yellow }
+    if ($watch.State -eq 'Idle') {
+        Set-StepOutcome -Status Warning -Note ('cleanmgr did nothing for {0} minutes; stopped' -f $CleanMgrIdleMinutes)
+        return
+    }
+    if ($watch.Wakes -gt 0) { Write-Info ('Disk Cleanup went on after its window was given the focus {0} time(s).' -f $watch.Wakes) Yellow }
     $script:StepNote = ('exit code {0}' -f $process.ExitCode)
 }
 #endregion
@@ -4523,16 +4620,20 @@ pre.log{margin:6px 0 0;padding:10px 12px;background:#14181f;color:#c8ccd4;border
 .notes{color:#5f6672;font-size:13px}
 .foot{color:#5f6672;font-size:12.5px;padding:6px 0 50px}
 #tip{position:fixed;z-index:50;display:none;max-width:340px;background:#14181f;color:#fff;padding:8px 10px;border-radius:6px;font-size:12.5px;line-height:1.4;box-shadow:0 4px 14px rgba(0,0,0,.3);pointer-events:none;white-space:pre-line}
+@media (max-width:1100px){.evh,.ev>summary{flex-wrap:wrap}.x6{flex:1 0 90%;padding:3px 8px 0 15px}.ev .body{padding-left:15px}}
 @media (max-width:1040px){dl.f>div{width:50%}.cks .ck{width:calc(50% - 24px)}}
-@media (max-width:760px){.x4{flex-basis:130px}.x2{flex-basis:96px}.ev .body{padding-left:8px}dl.f>div{width:100%}dl.f dt{flex-basis:46%}.cks .ck{width:calc(100% - 24px)}}
+@media (max-width:760px){.x4{flex:1 1 130px}.x2{flex-basis:96px}dl.f>div{width:100%}dl.f dt{flex-basis:46%}.cks .ck{width:calc(100% - 24px)}}
+@media (max-width:620px){.x4{flex:1 0 60%;padding-left:15px}}
 @media (min-width:1500px){.tl .ax{font-size:9px}.tl .ln{stroke-width:1.6}}
 @media (min-width:1900px){.tl .ax{font-size:7.5px}.tl .ln{stroke-width:1.3}.tl .gr,.tl .bs{stroke-width:.7}dl.f>div{width:25%}.cks .ck{width:calc(25% - 24px)}}
 @media (min-width:2400px){.tl .ax{font-size:6px}.tl .ln{stroke-width:1}.tl .gr,.tl .bs{stroke-width:.5}}
 @media (min-width:3100px){.tl .ax{font-size:4.6px}.tl .ln{stroke-width:.8}.tl .gr,.tl .bs{stroke-width:.4}}
 @media print{
+*{-webkit-print-color-adjust:exact;color-adjust:exact;print-color-adjust:exact}
 .bar,button,.flt,.sel,.tb,.ai,.chips,.tabs,#tip{display:none!important}
 .wrap{width:auto}
 body{background:#fff}
+.top{padding:18px 16px 16px}
 .card{border:0;border-top:3px solid #9aa3b2;border-radius:0;box-shadow:none;padding:10px 0 0;margin:0 0 22px}
 .tabp{display:block!important}
 .pan{break-inside:avoid}

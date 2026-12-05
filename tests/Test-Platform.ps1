@@ -14,9 +14,9 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
-foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds') {
+foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -224,6 +224,35 @@ foreach ($r in @(
     )) {
     $got = @(Get-UpdateRepairReason -Services $r.S -History $r.H -Now $now -AgentError ([string]$r.A) | ForEach-Object { '{0}={1}' -f $_.Text, $_.Repair }) -join '; '
     if ($got -ne $r.Want) { $bad++; 'FAIL update health {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   update health {0,-34} {1}' -f $r.T, $(if ($got) { $got } else { 'healthy' }) }
+}
+
+# When Disk Cleanup counts as doing something between two looks at it. Its window, sitting
+# idle, was seen to use 0.25 to 0.34 processor seconds in 20 to 30 seconds and to make no file
+# operation (2026-12-05); counting that as work kept the guard from ever acting.
+function New-TestLook([double]$Own, [double]$Io, [double]$Helpers = 0, [string]$Processes = '6452') {
+    [pscustomobject]@{ Own = $Own; Io = $Io; Helpers = $Helpers; Processes = $Processes }
+}
+foreach ($b in @(
+        @{ T = 'idle window, 30 s, as seen';         B = (New-TestLook 17.95 731); A = (New-TestLook 18.2 731); S = 30; Want = $false }
+        @{ T = 'idle window, 20 s, as seen';         B = (New-TestLook 17.86 731); A = (New-TestLook 18.2 731); S = 20; Want = $false }
+        @{ T = 'idle window, one 5 s look';          B = (New-TestLook 18.2 731); A = (New-TestLook 18.285 731); S = 5; Want = $false }
+        @{ T = 'idle window on a slow processor';    B = (New-TestLook 40 731); A = (New-TestLook 40.6 731); S = 5; Want = $false }
+        @{ T = 'one stray file operation';           B = (New-TestLook 18.2 731); A = (New-TestLook 18.25 732); S = 5; Want = $false }
+        @{ T = 'deleting files';                     B = (New-TestLook 3 900); A = (New-TestLook 3.4 5200); S = 5; Want = $true }
+        @{ T = 'a few file operations a second';     B = (New-TestLook 3 900); A = (New-TestLook 3.02 906); S = 5.2; Want = $true }
+        @{ T = 'servicing at work';                  B = (New-TestLook 5 800 120 '880,6452'); A = (New-TestLook 5.04 800 124.5 '880,6452'); S = 5; Want = $true }
+        @{ T = 'servicing there, but idle';          B = (New-TestLook 5 800 120 '880,6452'); A = (New-TestLook 5.04 800 120.01 '880,6452'); S = 5; Want = $false }
+        @{ T = 'a servicing process started';        B = (New-TestLook 5 800); A = (New-TestLook 5.04 800 0.02 '880,6452'); S = 5; Want = $true }
+        @{ T = 'a servicing process ended';          B = (New-TestLook 5 800 120 '880,6452'); A = (New-TestLook 5.04 800); S = 5; Want = $true }
+        @{ T = 'much processor time of its own';     B = (New-TestLook 5 800); A = (New-TestLook 7.5 800); S = 5; Want = $true }
+        @{ T = 'no file count: processor time';      B = (New-TestLook 18.2 -1); A = (New-TestLook 18.285 -1); S = 5; Want = $true }
+        @{ T = 'no file count: nothing at all';      B = (New-TestLook 18.2 -1); A = (New-TestLook 18.2 -1); S = 5; Want = $false }
+        @{ T = 'no file count in one look only';     B = (New-TestLook 18.2 731); A = (New-TestLook 18.2 -1); S = 5; Want = $false }
+        @{ T = 'no time between the looks';          B = (New-TestLook 3 900); A = (New-TestLook 3.4 5200); S = 0; Want = $false }
+        @{ T = 'no first look';                      B = $null; A = (New-TestLook 3.4 5200); S = 5; Want = $false }
+    )) {
+    $got = Test-CleanMgrBusy -Before $b.B -After $b.A -Seconds $b.S
+    if ($got -isnot [bool] -or $got -ne $b.Want) { $bad++; 'FAIL disk cleanup {0}: {1} <> {2}' -f $b.T, $got, $b.Want } else { 'ok   disk cleanup {0,-34} {1}' -f $b.T, $(if ($got) { 'working' } else { 'idle' }) }
 }
 
 "$bad failure(s) in $($cases.Count) platform cases"

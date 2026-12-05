@@ -126,7 +126,14 @@ with sync_playwright() as p:
              " label: b.textContent.trim(), pressed: b.getAttribute('aria-pressed'), shown: getComputedStyle(b).display !== 'none' && r.width > 0,"
              " top: r.top, right: (w - r.right) / w, media: document.getElementById('wm-dark').media }; }")
     LIGHT, DARK, PAPER = 'rgb(238, 241, 246)', 'rgb(14, 16, 20)', 'rgb(255, 255, 255)'
+    # The text column of the event list ("What it is"): the narrowest one, and the row it is in.
+    # In a narrow window it once shrank to a few pixels, one letter to a line, which made no
+    # part wider than the window and so went unnoticed.
+    EVTEXT = ("() => { var m = null; Array.prototype.forEach.call(document.querySelectorAll('#evlist details.ev > summary'), function (r) {"
+              " var x = r.querySelector('.x6'), rw = r.getBoundingClientRect().width; if (!x || !rw) { return; }"
+              " var xw = x.getBoundingClientRect().width; if (!m || xw < m[0]) { m = [xw, rw]; } }); return m; }")
     widths = [600, 1024, 1280, 1600, 1920, 2560, 3440]
+    evtext = {}
     for w in widths:
         p2.set_viewport_size({'width': w, 'height': 900})
         p2.wait_for_timeout(100)
@@ -137,6 +144,10 @@ with sync_playwright() as p:
                 bad.append('%d px: a part is %.1f%% wide and starts at %.1f%% (90%% and 5%% wanted)' % (w, r[0] * 100, r[1] * 100))
         over = p2.evaluate('document.documentElement.scrollWidth - document.documentElement.clientWidth')
         if over > 0: bad.append('%d px: the page is %d px wider than the window' % (w, over))
+        ev = p2.evaluate(EVTEXT)
+        if ev:
+            evtext[w] = int(round(ev[0]))
+            if ev[0] < min(300, 0.6 * ev[1]): bad.append('%d px: the text column of the event list is %d px wide in a row of %d px' % (w, ev[0], ev[1]))
     p2.set_viewport_size({'width': 1600, 'height': 900})
     s = p2.evaluate(STATE)
     print('theme at start:', s)
@@ -163,6 +174,7 @@ with sync_playwright() as p:
     p2.reload()
     p2.wait_for_timeout(300)
     if p2.evaluate(STATE)['dark']: bad.append('light mode is not kept after a reload')
+    print('event text column, narrowest (px):', evtext)
     for x in bad: print('FAIL', x)
     print('width and theme: widths %s, %d problems' % (widths, len(bad)))
     print('errors:', errors)
