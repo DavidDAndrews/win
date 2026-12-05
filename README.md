@@ -1,10 +1,21 @@
 # Win-Maint
 
-Maintenance for any Windows machine, workstation or server, in one PowerShell script. It repairs
-the component store from a verified Windows image, checks the volumes, cleans up, installs
-Windows updates, writes a report about the run and the machine, and restarts.
+Maintenance for any Windows machine, workstation or server, in one PowerShell script: it repairs the
+component store from a verified Windows image, checks the volumes, cleans up, installs Windows
+updates, writes a report about the run and the machine, and restarts.
+
+Started at a desktop it opens its own window with progress bars and a live log. Everywhere else
+(remote sessions, scheduled tasks, Server Core) it runs in the console.
+
+![The Win-Maint window after a preview run](docs/window.png)
 
 ## Run it
+
+> **A run changes the machine and restarts it.** It deletes temp files, caches, old logs and
+> user profiles that have not been used for a long time, clears the event logs after archiving
+> them, installs updates and then restarts. It counts down for 15 seconds first, and the window
+> has a **Pause** button and a tick box for every step. To see what it would do without changing
+> anything, use `-WhatIf` (below).
 
 In PowerShell, on the machine:
 
@@ -14,117 +25,274 @@ irm daviddandrews.github.io/win | iex
 
 That line asks for administrator rights (the usual Windows prompt), puts Win-Maint in
 `C:\Win-Maint`, checks the download against its SHA256, puts a **Win-Maint** shortcut on the
-desktop and starts it. At a desktop Win-Maint opens its own window, with progress bars and a
-live log; everywhere else it runs in the console.
+desktop and starts it. Win-Maint stays on the machine: the shortcut starts it again, as
+administrator, without the web. There is no batch file any more; the shortcut starts Windows
+PowerShell with the script, and the script asks for admin rights itself when it has none.
 
-> **A run changes the machine and restarts it.** It deletes temp files, caches, old logs and
-> user profiles that have not been used for a long time, clears the event logs after archiving
-> them, installs updates and then restarts. It counts down for 15 seconds first, and the window
-> has a **Pause** button and a tick box for every step. To see what it would do without changing
-> anything, use `-WhatIf` (below).
+Run the line again to **upgrade**: a Win-Maint that is older than the published one is replaced,
+a newer one is kept, and nothing is replaced unless the whole download arrived and matched. The
+version before Win-Maint (`PS-FixW11.ps1` in `C:\SVC`, with its **Maintenance** shortcut) is
+removed where it is found, once the new one is in place; a repair image in that folder is moved
+to `C:\Win-Maint`.
 
-Win-Maint stays on the machine. The desktop shortcut starts it again, as administrator, without
-this page and without the web.
-
-## Options
-
-A line that ends in `| iex` cannot take options: PowerShell gives a text that is run that way
-no arguments. To give some, run the same text as a script block:
+A line that ends in `| iex` cannot take options (PowerShell gives a text that is run that way no
+arguments). To give some, run the same text as a script block:
 
 ```powershell
 & ([scriptblock]::Create((irm daviddandrews.github.io/win))) -WhatIf
 ```
 
+The launcher's own options are `-InstallOnly`, `-Folder <path>`, `-NoDesktopLink`, `-KeepOld` and
+`-Source <address>`; everything else is passed on to Win-Maint.
+
+If `daviddandrews.github.io` cannot be reached, this address has the same launcher:
+
 ```powershell
-& ([scriptblock]::Create((irm daviddandrews.github.io/win))) -InstallOnly
+irm https://raw.githubusercontent.com/DavidDAndrews/win/main/Get-WinMaint.ps1 | iex
+```
+
+Windows 8.1, Server 2012 R2 and Server 2016 do not use TLS 1.2 by themselves. Switch it on first,
+in the same PowerShell window:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+```
+
+Without the launcher, copy `Win-Maint.ps1` to `C:\Win-Maint` and start it:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\Win-Maint\Win-Maint.ps1
 ```
 
 ```powershell
-& ([scriptblock]::Create((irm daviddandrews.github.io/win))) -NoGui -NoRestart
+.\Win-Maint.ps1 -WhatIf                # show what it would do; changes nothing
+.\Win-Maint.ps1 -NoGui -NoRestart      # console, no restart at the end
+Get-Help .\Win-Maint.ps1 -Full         # every option
 ```
 
-The launcher's own options:
+It needs Windows PowerShell 5.1, which Windows 10, Windows 11 and Server 2016 and later already
+have. On Windows 7, 8.1 and Server 2008 R2, 2012 and 2012 R2, install Windows Management
+Framework 5.1 first (the launcher and PowerShell itself say so if it is missing).
 
-| Option | What it does |
-|---|---|
-| `-InstallOnly` | Download and check Win-Maint, make the shortcuts, do not start it |
-| `-Folder <path>` | Where Win-Maint goes (default `C:\Win-Maint`) |
-| `-NoDesktopLink` | No shortcut on the desktop |
-| `-KeepOld` | Leave an earlier version in `C:\SVC` where it is |
-| `-Source <address>` | Take the kit from another address |
+## The window
 
-Everything else is passed on to Win-Maint. The ones used most:
+- **Steps** on the left: untick the ones you don't want. The cleanup step has its own five
+  options (**Shadow copies** is the one that starts unticked), the volume check has one, **Disk
+  check at restart**, and Windows Update has one, **Repair Windows Update first** (both below).
+  The ticks show how far the run is, with the time each step took.
+- **Progress** at the top: the bar for the current activity (hash check, download, DISM, SFC,
+  volume check) and the bar for the whole run.
+- **Log** on the right: the same text the console run prints. It follows the output until you
+  scroll up.
+- The run **starts by itself after 15 seconds**. **Pause** holds the countdown and **Resume**
+  goes on with it from where it stopped; changing an option pauses it too. **Start now** starts
+  at once.
+- **Preview only** runs everything as `-WhatIf`: it lists what would happen and changes nothing.
+- **Stop** ends the run and whatever it started (DISM, SFC, Disk Cleanup), after a question.
+- A finished run **restarts the machine after 30 seconds**. "Cancel restart" stops that.
+- **Open the report when done** shows the run's report in the browser when the run ends. If the
+  machine restarts first, the report opens at the next sign-in instead. **Open report** shows
+  the report of this run, or of the last run before it, at any time.
 
-| Option | What it does |
-|---|---|
-| `-WhatIf` | Show what a run would do; change nothing, no restart |
-| `-NoGui` | Run in the console, also at a desktop |
-| `-NoRestart` | No restart at the end |
-| `-SkipRepair`, `-SkipVolumeRepair`, `-SkipCleanup`, `-SkipWindowsUpdate`, `-SkipCleanMgr`, `-SkipReport` | Leave a step out |
-| `-SkipBootCheck` | Scan the volumes while Windows runs instead of checking them at the restart |
-| `-DeleteShadowCopies` | Also delete restore points and previous versions of files |
+## What it does
 
-Every option, once Win-Maint is on the machine:
+| Step | What happens | Switch to skip it |
+|---|---|---|
+| Component store repair | Finds a repair image for this machine (the work folder, then Microsoft, then the ISO share; see below), runs `DISM /RestoreHealth` with it as the only source, falls back to Windows Update if that isn't enough, then `sfc /scannow` | `-SkipRepair` |
+| Volume check | A full check (`chkdsk /f`) of every fixed volume: at once if nothing is using it, otherwise at the next restart, before Windows starts (see below) | `-SkipVolumeRepair`, or `-SkipBootCheck` to only scan |
+| Cleanup | Archives and clears the event logs; deletes temp files, caches, dumps, old logs, the Windows Update download cache, recycle bins and user profiles unused for 30 days. VSS shadow copies (restore points, previous versions of files) are kept unless `-DeleteShadowCopies` is given | `-SkipCleanup`, or one of `-SkipEventLogs`, `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipRecycleBin` |
+| Windows Update | Installs the updates Windows offers (PSWindowsUpdate module). Repairs Windows Update first when asked to (`-RepairWindowsUpdate`), and without being asked when it is found not to be working (see below) | `-SkipWindowsUpdate` |
+| Disk Cleanup | Runs `cleanmgr` with a fixed set of handlers (not the recycle bin: the Cleanup step empties it). A Disk Cleanup window that stops doing anything is given the focus, as a click on it would, and stopped if it stays idle for 8 minutes; the run goes on either way | `-SkipCleanMgr` |
+| Report | Reads the machine for the report: hardware, configuration and metrics, disk use by folder, and the event history from the live and the archived event logs. It changes nothing, so it runs in a preview too | `-SkipReport` |
+| Summary, report and restart | Status and time of each step, disk space before and after; the report is written and shown (see below); then a restart | `-NoRestart`, `-NoReportOpen` |
+
+A step that fails doesn't stop the run; the summary and the report show it. `-WhatIf` works for
+every step.
+
+### The disk check at restart
+
+By default the volume check gives every fixed volume (NTFS, FAT, FAT32, exFAT) a full check:
+
+- A volume that is **in use**, which the Windows volume always is, is scheduled for the next
+  restart. Windows checks it before it starts ("Scanning and repairing drive"), so that restart
+  takes longer: seconds on a small SSD, a long time on a large or slow disk. Nothing is
+  dismounted while programs have files open on it.
+- A volume **nothing is using** is checked during the run, and the log shows what chkdsk found.
+
+Where a long restart is unwelcome, untick **Disk check at restart** in the window or give
+`-SkipBootCheck`. The NTFS volumes are then scanned while Windows runs, and a repair is
+scheduled only for a volume where the scan finds something. With `-NoRestart` the scheduled
+check waits for whenever the machine is next restarted.
+
+### Windows Update repair
+
+The repair is Microsoft's own reset procedure ("Reset Windows Update components manually", and the
+`Windows_WUA_Update_Reset.ps1` script in Azure/azure-support-scripts): stop the update services,
+delete the BITS queue files, set the `SoftwareDistribution` and `catroot2` folders aside so that
+Windows builds new ones, register the update libraries again and start the services. The folders
+that were set aside are kept for 7 days as `SoftwareDistribution.WinMaint.bak` and
+`catroot2.WinMaint.bak`; a later cleanup step deletes them.
+
+It runs when you ask for it (**Repair Windows Update first** in the window, off by default, or
+`-RepairWindowsUpdate`), and by itself, once per run, when Windows Update is found not to be
+working: a service it needs is disabled, its last three installations failed with an error of
+Windows Update's own, or looking for or installing updates fails with such an error. Errors that a
+reset would not mend (network, a restart that is due, policy, disk space, a damaged component
+store, the update's own installer) are reported with what they mean and are not reset away. Left
+out on purpose, because they change more than Windows Update: `netsh winsock reset`, the WinHTTP
+proxy, the services' security descriptors and the update policy keys.
+
+## The report
+
+Every run, a preview too, ends with one HTML file,
+`C:\Win-Maint\Logs\<date_time>\Win-Maint-Report.html`. It needs no other file and no network, and
+it prints. It opens in the browser when the run ends; when the run ends in a restart, it opens
+at the next sign-in instead (`-NoReportOpen` turns both off).
+
+- **Summary**: tiles with the result, the time, the steps, the problems and the space gained; a
+  ring chart of the problems by how serious they are, bars for the time each step took and for
+  how full each drive is; then the steps with their status, free space before and after, and how
+  the run was started.
+- **Problems**: what needs a look, most serious first, from three places: steps that failed or
+  warned, findings about the machine (a full drive, a disk that reports a failure, protection
+  that is off, a restart that is due, devices without a driver, services that should run and
+  don't), and serious events of the last 30 days. Each problem says what happened, what it
+  means and what to do, with the commands in boxes that have a **Copy** button and say where
+  they belong (PowerShell, Command Prompt or an SSH session).
+- **Ask AI**: every problem has buttons that open Claude, ChatGPT, Copilot, Perplexity or Google's
+  AI search with the question already written. The computer, user and domain names and the
+  serial number are replaced first, and nothing leaves the machine until you click.
+- **Disk use**: all drives on one scale, then for every fixed drive how full it is, a ring chart
+  of its folders, the biggest folders one level down and the space each user profile takes.
+- **Machine**, in tabs. **Overview** shows the machine in a few tiles and charts: protection at a
+  glance (Defender, firewall, UAC, encryption, Secure Boot, TPM, activation and more, each with
+  its state in colour), the load, the services, updates per month, the biggest processes and the
+  programs by publisher. The other tabs hold the detail: **Hardware** (computer, firmware,
+  processors, memory modules, disks with their health counters, volumes, graphics, monitors,
+  power, devices and drivers), **Windows** (version, updates, features), **Security and users**,
+  **Network** (adapters, shares, printers), **Activity** (load, processes, services) and
+  **Software** (programs, start-up programs, scheduled tasks). **Everything** shows all of them
+  on one page.
+- **Event history**: the critical, error and warning events of the event logs and of every
+  archive of them (the ones this script keeps before it clears the logs, and the ones Windows
+  makes): totals, a chart of the events over time, the sources and the logs with the most
+  events, and the events grouped by kind with how often, first and last time, and an explanation
+  for the ones that are known. The list can be filtered by level and text and put in order of
+  seriousness, date, count or source.
+- **Log**: everything the run wrote, step by step, in the colours of the console.
+
+The tables work like a small pivot table: click a column heading to sort by it, pick a column
+under **Group by** to fold the rows into groups (each with its count, a bar and the total of its
+sizes), and type in the filter box of a long table to narrow it. Values that say how something
+is are coloured labels (green as it should be, yellow and red for what needs a look, grey for
+off), and percentages have a small bar. Every field, column and chart has a plain description
+that shows when the mouse is held on it. The page is 90% of the browser window wide at every
+window size. It opens light; the **Dark mode** button at the top right switches to the dark
+colours and back, and the browser remembers the choice. It prints light with everything open,
+and also works in Internet Explorer 11.
+With `-SkipReport` the report is still written, with the summary, the run's problems and the
+log only. To get only the report, without changing anything:
 
 ```powershell
-Get-Help C:\Win-Maint\Win-Maint.ps1 -Full
+.\Win-Maint.ps1 -NoGui -SkipRepair -SkipVolumeRepair -SkipCleanup -SkipWindowsUpdate -SkipCleanMgr -NoRestart
 ```
 
-## Upgrading
+## Which Windows
 
-Run the line again. A Win-Maint on the machine that is older than the one here is replaced; one
-that is newer is kept. Nothing is replaced unless the whole download arrived and matched its
-SHA256.
+The script works out what it is running on when it starts, and each step adapts.
 
-The version before Win-Maint (`PS-FixW11.ps1` in `C:\SVC`, with its **Maintenance** shortcut) is
-removed where it is found, once the new one is in place: the shortcuts to it and its folder. A
-Windows image in that folder is moved to `C:\Win-Maint`, which uses it.
+| Windows | Component repair | Image downloaded from Microsoft, if the work folder has none |
+|---|---|---|
+| Windows 11 24H2, 25H2, 26H2 | DISM, then SFC | Install image for the machine's edition, language and architecture |
+| Windows 11 21H2, 22H2, 23H2 | DISM, then SFC | Same |
+| Windows 10 22H2 (and 2004 to 21H2) | DISM, then SFC | Same |
+| Windows 10 and 11 Enterprise LTSC 2019, 2021, 2024, IoT LTSC 2024 | DISM, then SFC | Evaluation ISO (x64) |
+| Windows Server 2012 R2, 2016, 2019, 2022, 2025 | DISM, then SFC | Evaluation ISO (x64) |
+| Windows 8, 8.1, Server 2012, Server 23H2, Azure Stack HCI, other Windows 10 releases | DISM, then SFC | None: an ISO in the work folder or the share, or Windows Update |
+| Windows 7, Server 2008 R2 | SFC only (there is no `DISM /RestoreHealth`) | Not needed |
 
-## What a run does
+x64, x86 and ARM64. Server Core, N editions, evaluation editions, multi-session and domain
+controllers are recognised. Where a Windows version can't do a step, the step reports itself as
+skipped, with the reason.
 
-1. **Component store repair.** DISM `/RestoreHealth` from a Windows image that fits the machine
-   (build, architecture, edition), downloaded from Microsoft and checked, then SFC.
-2. **Volume check.** `chkdsk /f` of every fixed volume: at once where nothing uses the volume,
-   otherwise at the restart, before Windows starts.
-3. **Cleanup.** Temp files, caches, dumps, old logs, the Windows Update download cache, recycle
-   bins and unused profiles. Event logs are archived, then cleared.
-4. **Windows Update.** Searches and installs. If Windows Update itself is not working, it is
-   reset first, the way Microsoft describes.
-5. **Disk Cleanup.** Windows' own Disk Cleanup, for what only it can remove.
-6. **Report.** `Win-Maint-Report.html` in `C:\Win-Maint\Logs`: what the run did, what it found,
-   the machine's hardware and configuration, disk use and the event history, with plain
-   explanations and the steps to take. One page in colour, with charts, tables that sort,
-   group and filter, and a light and a dark mode. It opens when the run ends, or at the next
-   sign-in when the machine restarted.
+Tested so far: full runs on Windows 11 26H2 ARM64; preview runs on Windows 11 26H2 x64 and on
+Windows Server 2022 (the report on all three, and in Internet Explorer's engine). The other
+platforms are covered by the unit tests of the detection logic, not yet by a run on a real
+machine.
 
-A step that a Windows version cannot do is reported as skipped, with the reason. A step that
-fails does not stop the run.
+## Where the repair image comes from
 
-## Requirements
+In this order, and every image is checked against the machine (build, architecture, installation
+type) before DISM uses it:
 
-- Windows 7 to 11, Windows Server 2008 R2 to 2025, on x64, x86 or ARM64.
-- Windows PowerShell 5.1. Windows 10, Windows 11 and Server 2016 and later have it. On older
-  versions, install Windows Management Framework 5.1 first; the launcher says so if it is missing.
-- Windows 8.1, Server 2012 R2 and Server 2016 do not use TLS 1.2 by themselves. Switch it on
-  first, in the same PowerShell window:
+1. **`-IsoPath`**, if you give one (an ISO, or an install `.wim`/`.esd`).
+2. **The work folder** (`C:\Win-Maint`): an ISO or install image that is already there and fits
+   the machine. Nothing is downloaded. An image the script downloaded must still have the size and
+   hash recorded with it; one you copied there yourself gets its SHA1 recorded on first use.
+3. **Microsoft**, if the work folder has none (`-NoMicrosoftDownload` turns this off): the install
+   image from the Media Creation Tool catalogs, with its published SHA1, or the Evaluation Center
+   ISO. The download is resumable, shows a progress bar and is hash verified, and the file is kept
+   in the work folder for later runs.
+4. **The ISO share**, if Microsoft has no image that fits or can't be reached: a OneDrive folder
+   shared by link, if you give one with `-IsoShareUrl` (there is none by default). Downloaded and verified the same way.
+5. **Windows Update**, if there is no image or DISM can't repair everything from it.
 
-  ```powershell
-  [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
-  ```
+ISO names the script looks for in the share (in the work folder, a file with one of these names is
+tried before any other image there):
 
-- If `daviddandrews.github.io` cannot be reached, this address has the same launcher:
-
-  ```powershell
-  irm https://raw.githubusercontent.com/DavidDAndrews/win/main/Get-WinMaint.ps1 | iex
-  ```
-
-## Files
-
-| File | What it is |
+| Machine | Name |
 |---|---|
-| `Get-WinMaint.ps1`, `index.html` | The launcher (the same text twice; `index.html` is what the short address serves) |
-| `Win-Maint.ps1` | The script |
-| `Win-Maint.kit.json` | The version, and the size and SHA256 the launcher checks the script against |
+| Windows 11 | `W11-<release>.iso`, `W11-<release>-Arm64.iso` (for example `W11-25H2.iso`, `W11-26H2-Arm64.iso`) |
+| Windows 10 | `W10-<release>.iso` (for example `W10-22H2.iso`) |
+| Enterprise LTSC | `W10-LTSC2021*.iso`, `W11-LTSC2024*.iso`; the release ISO is the fallback |
+| Windows Server | `W2012R2*.iso`, `W2016*.iso`, `W2019*.iso`, `W2022*.iso`, `W2025*.iso` |
+| Older | `W8.1*.iso`, `W8*.iso`, `W7*.iso` |
+
+## Files it keeps
+
+Everything is under the work folder, `C:\Win-Maint` unless `-WorkFolder` says otherwise:
+
+- `Logs\<date_time>\`: `Win-Maint-Report.html` (the report, with the run's transcript as its Log
+  section), the archived event logs, and copies of `CBS.log` and `dism.log` from the repair. A
+  run that was stopped has no report; its transcript, `Win-Maint.log`, is there instead.
+- The repair image, with a `.source.json` record of where it came from and its hash.
+- `pending-undo.jsonl`, only while a step has something to put back (a mounted ISO, the repair
+  source policy on WSUS machines, stopped update services). If a run is cut off, the next run, or
+  the window after Stop, puts those back.
+
+## Development
+
+The sources are in `src/`: the script is one file, ASCII with CRLF line endings, written for
+Windows PowerShell 5.1, and the web launcher is a second one. The files in the root
+(`Win-Maint.ps1`, `Get-WinMaint.ps1`, `index.html`, `Win-Maint.kit.json`) are the released kit,
+which `irm daviddandrews.github.io/win | iex` downloads. They are built from `src/`, never
+edited:
+
+```bash
+pwsh -NoProfile -File tools/Build-Kit.ps1
+```
+
+`CLAUDE.md` has the design notes. Checks that run anywhere PowerShell runs:
+
+```bash
+pwsh -NoProfile -File tests/Test-Syntax.ps1
+```
+
+```bash
+pwsh -NoProfile -File tests/Test-Platform.ps1
+```
+
+```bash
+pwsh -NoProfile -File tests/Test-Report.ps1 -OutFile sample-report.html
+```
+
+The last one also writes a sample report from made-up data, to look at in a browser.
+
+`tests/Save-ReportShots.py` and `tests/Test-ReportPage.py` open a report in a headless browser
+(Python Playwright): pictures of every section, and the tabs, sorting, grouping and filters
+worked through. `tests/Test-ReportInIE.ps1` does the same in Internet Explorer's engine on a
+Windows test machine. `tests/Start-InDesktopSession.ps1`, `tests/Invoke-WindowTest.ps1` and
+`tests/Save-WindowShot.ps1` drive the window there and take pictures of it.
 
 (C) 2022-2026 David Andrews. All rights reserved. Use it at your own risk: it is made for
 machines you are responsible for, and it changes them.

@@ -1,0 +1,18 @@
+# Repair images and their download records (multi-gigabyte)
+*.iso
+*.esd
+*.wim
+*.partial
+*.source.json
+pending-undo.jsonl
+
+# Run logs
+Logs/
+
+# Kept locally, never published: notes on the test machines, and the pre-rewrite script
+CLAUDE.local.md
+archive/
+
+# Local tool settings
+.claude/
+.DS_Store

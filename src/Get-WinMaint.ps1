@@ -1,0 +1,346 @@
+<#
+.SYNOPSIS
+    Puts Win-Maint on this machine and starts it. Made to be run straight from the web, on a
+    machine that has nothing on it yet:
+
+        irm <address> | iex
+
+.DESCRIPTION
+    Asks for administrator rights (the usual Windows prompt), downloads Win-Maint.ps1 into
+    C:\Win-Maint, checks it against the SHA256 in the kit's list, makes a "Run as
+    administrator" shortcut next to it and one on the desktop, and starts Win-Maint: its
+    window at a desktop, the console everywhere else. Win-Maint stays on the machine: the
+    shortcut on the desktop starts it again, without this launcher and without the web. A
+    file that is already there and matches the list is not downloaded again, and nothing is
+    replaced unless the whole kit arrived and matched. Nothing else is needed on the
+    machine: no batch file, no installer.
+
+    Run it again to upgrade: a Win-Maint on the machine that is older than the kit is
+    replaced, one that is newer is kept. The version before Win-Maint (PS-FixW11.ps1 in
+    C:\SVC, with its "Maintenance" shortcut) is removed where it is found, once the new one
+    is in place: the shortcuts to it on any desktop and its folder. A repair image in that
+    folder is moved to Win-Maint's folder, which uses the same file names.
+
+    To give options, run it as a script block. Whatever the launcher does not know itself is
+    passed on to Win-Maint:
+
+        & ([scriptblock]::Create((irm <address>))) -WhatIf
+        & ([scriptblock]::Create((irm <address>))) -NoGui -NoRestart
+        & ([scriptblock]::Create((irm <address>))) -InstallOnly
+
+    Options cannot be given to the "irm <address> | iex" form: PowerShell hands a text that is
+    run through iex no arguments, also when the line stands in a block or a function that has
+    some. That form always starts Win-Maint with its defaults.
+
+    The launcher's own options:
+        -InstallOnly        download and check the kit, do not start Win-Maint
+        -Source <address>   take the kit from this address instead of the ones built in
+        -Folder <path>      where the kit goes (default C:\Win-Maint)
+        -NoDesktopLink      do not put a shortcut on the desktop
+        -KeepOld            leave the earlier version in C:\SVC where it is
+
+    Windows 8.1, Server 2012 R2 and Server 2016 do not use TLS 1.2 by themselves, and irm then
+    cannot read an https address. Switch it on first, in the same PowerShell window:
+
+        [Net.ServicePointManager]::SecurityProtocol = 'Tls12'
+
+    Written to run in Windows PowerShell 3.0 and later, so that a machine with an old
+    PowerShell gets a message and not a syntax error. tools/Build-Kit.ps1 makes the kit and
+    writes its address into the copy that is published.
+#>
+& {
+    # The address of the kit folder; several, tried in turn, are separated by |. Empty in the
+    # repository: Build-Kit.ps1 -KitUrl fills it in.
+    $kitUrl = ''
+    $listName = 'Win-Maint.kit.json'
+    $folder = Join-Path $env:SystemDrive 'Win-Maint'
+    $installOnly = $false
+    $desktopLink = $true
+    $removeOld = $true
+    $relaunched = $false
+    $passOn = @()
+    # Win-Maint runs in Windows PowerShell 5.1, also when this launcher was started in PowerShell 7
+    $powershell = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+
+    $say = { param($text, $colour = 'Gray') Write-Host ('  ' + $text) -ForegroundColor $colour }
+    # In the administrator window this launcher opened itself, a message must stay readable
+    $stop = {
+        param($text)
+        Write-Host ''
+        Write-Host ('  ' + $text) -ForegroundColor Red
+        if ($relaunched) { $null = Read-Host '  Press Enter to close this window' }
+    }
+
+    # The launcher's own options; everything else goes to Win-Maint as it came
+    $index = 0
+    while ($index -lt $args.Count) {
+        $word = [string]$args[$index]
+        if ($word -ieq '-InstallOnly') { $installOnly = $true }
+        elseif ($word -ieq '-NoDesktopLink') { $desktopLink = $false }
+        elseif ($word -ieq '-KeepOld') { $removeOld = $false }
+        elseif ($word -ieq '-Relaunched') { $relaunched = $true }
+        elseif (($word -ieq '-Source' -or $word -ieq '-Folder') -and ($index + 1) -lt $args.Count) {
+            $index++
+            if ($word -ieq '-Source') { $kitUrl = [string]$args[$index] } else { $folder = [string]$args[$index] }
+        }
+        else { $passOn += $args[$index] }
+        $index++
+    }
+
+    if ($env:OS -ne 'Windows_NT') { & $stop 'Win-Maint runs only on Windows.'; return }
+    if ($PSVersionTable.PSVersion.Major -le 5 -and $PSVersionTable.PSVersion -lt [version]'5.1') {
+        & $stop ('Win-Maint needs Windows PowerShell 5.1; this is {0}. Install Windows Management Framework 5.1 from Microsoft (https://aka.ms/wmf5download), restart, and run this again.' -f $PSVersionTable.PSVersion)
+        return
+    }
+    if (-not $kitUrl) { & $stop 'This copy of the launcher has no download address. Give one with -Source <address>.'; return }
+    $bases = @($kitUrl -split '\|' | ForEach-Object { $_.Trim().TrimEnd('/') } | Where-Object { $_ })
+    foreach ($base in $bases) {
+        if ($base -notmatch '^https?://') { & $stop ('Not a web address: {0}' -f $base); return }
+    }
+
+    # Administrator rights: this text is saved to a file and started again elevated, with the
+    # same options. Windows asks for consent; "No" changes nothing.
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        if ($relaunched) { & $stop 'Administrator rights were not given.'; return }
+        $copy = Join-Path ([IO.Path]::GetTempPath()) ('Get-WinMaint-{0}.ps1' -f ([guid]::NewGuid().ToString('N').Substring(0, 8)))
+        try {
+            [IO.File]::WriteAllText($copy, $MyInvocation.MyCommand.ScriptBlock.ToString(), (New-Object Text.ASCIIEncoding))
+            $words = @('-Relaunched', '-Source', $kitUrl, '-Folder', $folder)
+            if ($installOnly) { $words += '-InstallOnly' }
+            if (-not $desktopLink) { $words += '-NoDesktopLink' }
+            if (-not $removeOld) { $words += '-KeepOld' }
+            $words += $passOn
+            $line = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $copy
+            foreach ($item in $words) {
+                $text = [string]$item
+                if ($text -match '[\s"|&<>^]' -or $text -eq '') { $text = '"{0}"' -f ($text -replace '"', '\"') }
+                $line += ' ' + $text
+            }
+            & $say 'Asking for administrator rights...' Yellow
+            Start-Process -FilePath $powershell -ArgumentList $line -Verb RunAs
+            & $say 'Win-Maint goes on in the administrator window.'
+        }
+        catch {
+            Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue
+            & $stop ('Administrator rights were not given, so nothing was changed. ({0})' -f $_.Exception.Message)
+        }
+        return
+    }
+
+    $ErrorActionPreference = 'Stop'
+    $script = Join-Path $folder 'Win-Maint.ps1'
+    $protocol = [Net.ServicePointManager]::SecurityProtocol
+    $downloads = @()
+    try {
+        # TLS 1.2 for this download, on systems that do not offer it by themselves. 0 means
+        # "what Windows uses", which already includes it.
+        if ([int]$protocol -ne 0 -and -not ([int]$protocol -band 3072)) {
+            [Net.ServicePointManager]::SecurityProtocol = [Enum]::ToObject([Net.SecurityProtocolType], ([int]$protocol -bor 3072))
+        }
+        $client = New-Object Net.WebClient
+        $client.Headers['User-Agent'] = 'Win-Maint-Launcher'
+        if ($client.Proxy) { $client.Proxy.Credentials = [Net.CredentialCache]::DefaultNetworkCredentials }
+
+        $hashOf = {
+            param($path)
+            # The crypto provider class, because it is the one that also works where Windows
+            # is set to FIPS mode
+            $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+            $stream = [IO.File]::OpenRead($path)
+            try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLower() }
+            finally { $stream.Close(); $sha.Dispose() }
+        }
+        # The version a Win-Maint.ps1 says it is; '' when it is not there or does not say
+        $versionOf = {
+            param($path)
+            # Read whole and let go of at once: the file may be replaced a moment later
+            try {
+                $found = [regex]::Match([IO.File]::ReadAllText($path), '(?m)^\s*\$ScriptVersion\s*=\s*''([0-9.]+)''')
+                if ($found.Success) { return $found.Groups[1].Value }
+            }
+            catch { return '' }
+            return ''
+        }
+        $have = & $versionOf $script
+        $kept = $false
+        if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder -Force }
+
+        # One address after the other, until one gives the whole kit. Everything that is
+        # missing or different is downloaded next to its place and checked; only when all of
+        # it is right are the files put in place.
+        $list = $null
+        $problems = @()
+        foreach ($base in $bases) {
+            try {
+                & $say ('Win-Maint launcher: reading the kit list from {0}' -f $base) Cyan
+                $candidate = $client.DownloadString(('{0}/{1}' -f $base, $listName)) | ConvertFrom-Json
+                $files = @($candidate.files)
+                if ($files.Count -eq 0) { throw 'the kit list names no files' }
+                foreach ($file in $files) {
+                    if ([string]$file.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or [string]$file.sha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+                        throw ('the kit list has an entry this launcher does not accept: {0}' -f $file.name)
+                    }
+                }
+                # A Win-Maint here that is newer than this kit stays
+                $newer = $false
+                try { $newer = $have -and ([version]$have -gt [version][string]$candidate.version) } catch { $newer = $false }
+                if ($newer) {
+                    & $say ('Win-Maint {0} is here already, newer than the {1} at this address: kept' -f $have, $candidate.version) Yellow
+                    $kept = $true
+                    $list = $candidate
+                    break
+                }
+                foreach ($file in $files) {
+                    $target = Join-Path $folder $file.name
+                    $wanted = ([string]$file.sha256).ToLower()
+                    if ((Test-Path -LiteralPath $target) -and (& $hashOf $target) -eq $wanted) {
+                        & $say ('{0}: already here' -f $file.name) DarkGray
+                        continue
+                    }
+                    $part = $target + '.download'
+                    $downloads += $part
+                    $client.DownloadFile(('{0}/{1}' -f $base, $file.name), $part)
+                    if ((& $hashOf $part) -ne $wanted) { throw ('{0} does not match its SHA256 in the kit list' -f $file.name) }
+                    & $say ('{0}: downloaded and checked' -f $file.name)
+                }
+                $list = $candidate
+                break
+            }
+            catch {
+                foreach ($part in $downloads) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+                $downloads = @()
+                # The reason itself, without ".NET method call failed" around it
+                $reason = $_.Exception
+                while ($reason.InnerException) { $reason = $reason.InnerException }
+                $problems += ('{0}: {1}' -f $base, $reason.Message)
+            }
+        }
+        if (-not $list) { throw ($problems -join '; ') }
+        $replaced = $downloads.Count
+        foreach ($part in $downloads) {
+            $target = $part.Substring(0, $part.Length - '.download'.Length)
+            if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+            Move-Item -LiteralPath $part -Destination $target
+        }
+        $downloads = @()
+
+        # The version before Win-Maint: PS-FixW11.ps1 in C:\SVC, started through
+        # Launch-FixW11.cmd and a "Maintenance" shortcut. With the new one in place it goes:
+        # the shortcuts to it on every desktop, and its folder, which that script made for
+        # itself (its logs and its copies of the event logs are in it). A repair image in it
+        # moves to Win-Maint's folder. What cannot be removed is said and does not stop this.
+        # The same for the batch file an earlier Win-Maint kit was started with, and the
+        # desktop shortcuts to it: the shortcut starts the script itself now.
+        if ($true) {
+            try {
+                $old = Join-Path $env:SystemDrive 'SVC'
+                $batch = Join-Path $folder 'Win-Maint.cmd'
+                if (Test-Path -LiteralPath $batch) {
+                    Remove-Item -LiteralPath $batch -Force
+                    & $say 'Removed Win-Maint.cmd of an earlier kit: the shortcut starts the script itself now.'
+                }
+                $desktops = @([Environment]::GetFolderPath('CommonDesktopDirectory'))
+                foreach ($entry in @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\*' -ErrorAction SilentlyContinue)) {
+                    $userFolder = [string]$entry.ProfileImagePath
+                    if (-not $userFolder -or -not (Test-Path -LiteralPath $userFolder)) { continue }
+                    $desktops += (Join-Path $userFolder 'Desktop')
+                    # A desktop that OneDrive keeps
+                    foreach ($cloud in @(Get-ChildItem -LiteralPath $userFolder -Directory -Filter 'OneDrive*' -Force -ErrorAction SilentlyContinue)) {
+                        $desktops += (Join-Path $cloud.FullName 'Desktop')
+                    }
+                }
+                $shell = New-Object -ComObject WScript.Shell
+                foreach ($desktop in $desktops) {
+                    if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) { continue }
+                    foreach ($item in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -Force -ErrorAction SilentlyContinue)) {
+                        $link = $shell.CreateShortcut($item.FullName)
+                        $points = '{0} {1}' -f $link.TargetPath, $link.Arguments
+                        if (($removeOld -and $points -match '\\SVC\\(Launch-FixW11|PS-FixW11)') -or ([string]$link.TargetPath -ieq $batch)) {
+                            Remove-Item -LiteralPath $item.FullName -Force
+                            & $say ('Removed the shortcut to the earlier version: {0}' -f $item.FullName)
+                        }
+                    }
+                }
+                $marks = @(Get-ChildItem -LiteralPath $old -Force -ErrorAction SilentlyContinue |
+                        Where-Object { $_.Name -like 'PS-FixW11*.ps1' -or $_.Name -like 'Launch-FixW11*.cmd' })
+                if ($removeOld -and $marks.Count -gt 0 -and $old.TrimEnd('\') -ine $folder.TrimEnd('\')) {
+                    foreach ($image in @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue | Where-Object { '.iso', '.esd', '.wim' -contains $_.Extension })) {
+                        $to = Join-Path $folder $image.Name
+                        if (-not (Test-Path -LiteralPath $to)) {
+                            Move-Item -LiteralPath $image.FullName -Destination $to
+                            & $say ('Moved its repair image to {0}: {1}' -f $folder, $image.Name)
+                        }
+                    }
+                    Remove-Item -LiteralPath $old -Recurse -Force
+                    & $say ('Removed the earlier version (PS-FixW11) and its folder {0}' -f $old)
+                }
+            }
+            catch { & $say ('The earlier version was not removed completely: {0}' -f $_.Exception.Message) Yellow }
+        }
+
+        # The shortcuts: Windows PowerShell itself, started as administrator, running the
+        # script. Made here and not downloaded, because a shortcut file carries the name of the
+        # machine it was made on. "Run as administrator" is bit 0x20 of byte 21 of the file.
+        # One next to the script and one on the desktop. The desktop is the one all users of
+        # this machine share: the administrator who answered the prompt need not be the person
+        # at the desktop. A machine without a desktop (Server Core) gets the first one only.
+        $shortcuts = @((Join-Path $folder 'Win-Maint.lnk'))
+        $onDesktop = ''
+        if ($desktopLink) {
+            $desktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+            if ($desktop -and (Test-Path -LiteralPath $desktop)) {
+                $onDesktop = Join-Path $desktop 'Win-Maint.lnk'
+                $shortcuts += $onDesktop
+            }
+        }
+        foreach ($shortcut in $shortcuts) {
+            try {
+                $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+                $link.TargetPath = $powershell
+                $link.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $script
+                $link.WorkingDirectory = $folder
+                $link.Description = 'Win-Maint: Windows maintenance and cleanup (runs as administrator)'
+                $link.Save()
+                $bytes = [IO.File]::ReadAllBytes($shortcut)
+                $bytes[21] = $bytes[21] -bor 0x20
+                [IO.File]::WriteAllBytes($shortcut, $bytes)
+            }
+            catch {
+                if ($shortcut -eq $onDesktop) { $onDesktop = '' }
+                & $say ('The shortcut {0} was not made: {1}' -f $shortcut, $_.Exception.Message) DarkGray
+            }
+        }
+        if ($kept) { & $say ('Win-Maint {0} is in {1}' -f $have, $folder) Green }
+        elseif ($replaced -gt 0 -and $have -and $have -ne [string]$list.version) { & $say ('Win-Maint is upgraded from {0} to {1} in {2}' -f $have, $list.version, $folder) Green }
+        else { & $say ('Win-Maint {0} is in {1}' -f $list.version, $folder) Green }
+        if ($onDesktop) { & $say 'The Win-Maint shortcut on the desktop starts it again, without this launcher.' }
+    }
+    catch {
+        foreach ($part in $downloads) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue }
+        & $stop ('Win-Maint was not downloaded, and nothing was replaced. {0}' -f $_.Exception.Message)
+        return
+    }
+    finally {
+        [Net.ServicePointManager]::SecurityProtocol = $protocol
+        # The copy of this launcher that asked for administrator rights
+        if ($relaunched -and $PSCommandPath -and (Split-Path $PSCommandPath -Leaf) -like 'Get-WinMaint-*.ps1') {
+            Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($installOnly) {
+        & $say ('Start it with the Win-Maint shortcut{0} in {1}, or with:' -f $(if ($onDesktop) { ' on the desktop or' } else { '' }), $folder)
+        & $say ('powershell -ExecutionPolicy Bypass -File {0}' -f $script)
+        if ($relaunched) { $null = Read-Host '  Press Enter to close this window' }
+        return
+    }
+    if (-not (Test-Path -LiteralPath $script)) { & $stop ('The kit has no Win-Maint.ps1; nothing to start in {0}.' -f $folder); return }
+    $ErrorActionPreference = 'Continue'
+    if (@($passOn | Where-Object { [string]$_ -ieq '-WhatIf' }).Count -eq 0) {
+        & $say 'Starting Win-Maint. A run repairs Windows, cleans up, installs updates and then' Yellow
+        & $say 'restarts this machine. It counts down first; -WhatIf only shows what it would do.' Yellow
+    }
+    & $powershell -NoProfile -ExecutionPolicy Bypass -File $script @passOn
+} @args
