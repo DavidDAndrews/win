@@ -67,6 +67,7 @@ powershell -ExecutionPolicy Bypass -File C:\Win-Maint\Win-Maint.ps1
 ```powershell
 .\Win-Maint.ps1 -WhatIf                # show what it would do; changes nothing
 .\Win-Maint.ps1 -NoGui -NoRestart      # console, no restart at the end
+.\Win-Maint.ps1 -SetAiKey              # store an AI provider's API key for the report (see below)
 Get-Help .\Win-Maint.ps1 -Full         # every option
 ```
 
@@ -93,6 +94,10 @@ Framework 5.1 first (the launcher and PowerShell itself say so if it is missing)
 - **Open the report when done** shows the run's report in the browser when the run ends. If the
   machine restarts first, the report opens at the next sign-in instead. **Open report** shows
   the report of this run, or of the last run before it, at any time.
+- **Describe events with AI**, under the Report step, has an AI provider describe the events the
+  report lists. It can be ticked once a key is stored: **AI key** beside it opens a dialog to
+  choose the provider, type its API key, test it and store it (see "Event descriptions from an
+  AI provider" below).
 
 ## What it does
 
@@ -103,7 +108,7 @@ Framework 5.1 first (the launcher and PowerShell itself say so if it is missing)
 | Cleanup | Archives and clears the event logs; deletes temp files, caches, dumps, old logs, the Windows Update download cache, recycle bins and user profiles unused for 30 days. VSS shadow copies (restore points, previous versions of files) are kept unless `-DeleteShadowCopies` is given | `-SkipCleanup`, or one of `-SkipEventLogs`, `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipRecycleBin` |
 | Windows Update | Installs the updates Windows offers (PSWindowsUpdate module). Repairs Windows Update first when asked to (`-RepairWindowsUpdate`), and without being asked when it is found not to be working (see below) | `-SkipWindowsUpdate` |
 | Disk Cleanup | Runs `cleanmgr` with a fixed set of handlers (not the recycle bin: the Cleanup step empties it). A Disk Cleanup window that stops doing anything is given the focus, as a click on it would, and stopped if it stays idle for 8 minutes; the run goes on either way | `-SkipCleanMgr` |
-| Report | Reads the machine for the report: hardware, configuration and metrics, disk use by folder, and the event history from the live and the archived event logs. It changes nothing, so it runs in a preview too | `-SkipReport` |
+| Report | Reads the machine for the report: hardware, configuration and metrics, disk use by folder, and the event history from the live and the archived event logs. With a stored API key it also asks an AI provider to describe the events (see below). It changes nothing on the machine, so it runs in a preview too | `-SkipReport`; `-NoAiLookup` for the AI part |
 | Summary, report and restart | Status and time of each step, disk space before and after; the report is written and shown (see below); then a restart | `-NoRestart`, `-NoReportOpen` |
 
 A step that fails doesn't stop the run; the summary and the report show it. `-WhatIf` works for
@@ -156,12 +161,20 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
 - **Problems**: what needs a look, most serious first, from three places: steps that failed or
   warned, findings about the machine (a full drive, a disk that reports a failure, protection
   that is off, a restart that is due, devices without a driver, services that should run and
-  don't), and serious events of the last 30 days. Each problem says what happened, what it
-  means and what to do, with the commands in boxes that have a **Copy** button and say where
-  they belong (PowerShell, Command Prompt or an SSH session).
-- **Ask AI**: every problem has buttons that open Claude, ChatGPT, Copilot, Perplexity or Google's
-  AI search with the question already written. The computer, user and domain names and the
-  serial number are replaced first, and nothing leaves the machine until you click.
+  don't), and serious events of the last 30 days. Each problem says what happened and then, in
+  this order: **What it means** (a plain paragraph, then the technical ones: the component, the
+  codes, the usual causes), **Recommendations** (what the documentation and the forums advise,
+  and what not to do) and **What to do** (numbered actions, with the commands in boxes that
+  have a **Copy** button and say where they belong: PowerShell, Command Prompt or an SSH
+  session).
+- **Ask AI**: every problem and every event has a row with a box to choose the assistant
+  (Claude, ChatGPT, Copilot, Perplexity or Google's AI search) and one **Ask** button. One click
+  opens that assistant in the browser with the question already written, under the account the
+  browser is signed in to; the choice is remembered for every row and every later report. The
+  computer, user and domain names and the serial number are replaced first. **Copy the
+  question** and **Show the question** give the same text, and **Search the web** and
+  **Microsoft Learn** look the event up without an AI. Nothing goes out through these buttons
+  until one is clicked.
 - **Disk use**: all drives on one scale, then for every fixed drive how full it is, a ring chart
   of its folders, the biggest folders one level down and the space each user profile takes.
 - **Machine**, in tabs. **Overview** shows the machine in a few tiles and charts: protection at a
@@ -176,10 +189,23 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
 - **Event history**: the critical, error and warning events of the event logs and of every
   archive of them (the ones this script keeps before it clears the logs, and the ones Windows
   makes): totals, a chart of the events over time, the sources and the logs with the most
-  events, and the events grouped by kind with how often, first and last time, and an explanation
-  for the ones that are known. The list can be filtered by level and text and put in order of
-  seriousness, date, count or source.
+  events, and the events grouped by kind with how often, first and last time, and a description.
+  More than 300 events (by source and ID) that are common on Windows machines have a
+  description, 123 of them in all, built into the script so that they are there offline: what
+  the event means, the technical detail, recommendations and what to do. Every other event gets the general description, with the
+  commands to read that event on the machine, and the Ask AI row. With an API key stored, an
+  AI provider describes the events as well, when the report is written (below). The list can be
+  filtered by level and text and put in order of seriousness, date, count or source.
 - **Log**: everything the run wrote, step by step, in the colours of the console.
+
+Every card is a way in. The badge at the top (**Needs attention**, for one), the tiles of the
+Summary (**Result**, **Steps**, **Problems**, **Disk space** and the others), the lines and the slices of the
+problem chart (**Critical**, **Errors**, **Warnings**, **Notes**), the bars of the steps and the
+drives, the tiles and the rows of the Machine overview and the tiles and bars of the Event
+history take the reader to what they count: the problem list showing only that level, the event
+list showing only that level, source or log, the table with its filter set, or the tab and the
+part of the page. The problem list has the same choice as a row of buttons above it (**All**,
+**Critical**, **Errors**, **Warnings**, **Notes**).
 
 The tables work like a small pivot table: click a column heading to sort by it, pick a column
 under **Group by** to fold the rows into groups (each with its count, a bar and the total of its
@@ -196,6 +222,58 @@ log only. To get only the report, without changing anything:
 ```powershell
 .\Win-Maint.ps1 -NoGui -SkipRepair -SkipVolumeRepair -SkipCleanup -SkipWindowsUpdate -SkipCleanMgr -NoRestart
 ```
+
+### Event descriptions from an AI provider
+
+The built-in descriptions cover the common events. For the others, and for a description that
+is written for the event as it happened on this machine, the Report step can ask an AI provider
+while it writes the report. It does that when an API key is stored:
+
+```powershell
+.\Win-Maint.ps1 -SetAiKey
+```
+
+It asks for the provider (Claude, ChatGPT, Gemini, or **Other**: any service that speaks the
+OpenAI chat format, by its address), for the key, which is typed unseen, and for the model;
+checks the key with the provider; stores it and ends. In the window the same is **AI key**,
+beside **Describe events with AI**. From then on a run, a preview too, sends the events to that
+provider and puts the answer into the report: under each event, in a box of its own marked
+**Looked up with ...**, what it means, the technical detail, recommendations and the actions
+with their commands. An event that has a built-in description keeps it, with the AI's text under
+it; an event without one gets the AI's title in the list. Events the AI describes carry the
+mark **AI**, and a line above the list says who was asked and about how many.
+
+- **It needs an API key, not an account password.** A script can call Claude or ChatGPT only
+  with an API key from the provider's developer console (platform.claude.com,
+  platform.openai.com, aistudio.google.com), and the requests are billed to that key's account.
+  The sign-in of claude.ai or chatgpt.com is something else and cannot be used for this. With
+  such an account and no key, use the **Ask** button in the report: it opens the assistant in
+  the browser, where you are signed in.
+- **What is sent.** For each kind of event: the log, the source, the ID, the level, how often it
+  happened, the date of the newest one and its text; and the Windows version of the machine.
+  Taken out first: the computer name, the name of whoever runs the script, the local account
+  names, the domain, the serial number, account numbers (SIDs), e-mail addresses, IP and
+  hardware addresses, the folder names under `\Users`, the server of a network path and
+  whatever follows the `?` of a web address. What the script cannot know stays: the name of
+  another machine written in an event's text, for one. Nothing else of the report is sent.
+- **Where the key is.** In `%ProgramData%\Win-Maint\ai.json`, sealed with Windows' data
+  protection for this machine, in a folder only administrators and the system can read. It is
+  never written to the report, the log or a command line. `-ForgetAiKey` deletes it (with
+  `-AiProvider`, that provider's key only). A key in the environment is used too:
+  `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `WINMAINT_AI_KEY` for any provider.
+- **How much it asks.** At most 120 kinds of event and five minutes in one run. Answers are
+  kept for 90 days in `ai-cache.jsonl` in the work folder, so a later run asks only about what
+  is new; what did not fit waits for the next run, and the report says so.
+- **Options.** `-AiProvider` and `-AiModel` choose another provider or model for one run,
+  `-AiEndpoint` another address (it must be `https://`, or `http://` on this machine itself, so
+  that a key never crosses a network unprotected), `-AiEvents Missing` asks only about the
+  events without a built-in description, and `-NoAiLookup` asks nobody in this run.
+- **Offline, or without a key**, the report has its built-in descriptions and the Ask AI row,
+  and says in a line above the event list why nobody was asked. A provider that cannot be
+  reached or does not accept the key costs the run nothing but that.
+- **An AI can be wrong.** Its text is kept apart from the built-in description and marked, and
+  it is shown as plain text whatever it contains. The event texts go out as data: the provider
+  is told that nothing in them is an instruction.
 
 ## Which Windows
 
@@ -256,6 +334,8 @@ Everything is under the work folder, `C:\Win-Maint` unless `-WorkFolder` says ot
   section), the archived event logs, and copies of `CBS.log` and `dism.log` from the repair. A
   run that was stopped has no report; its transcript, `Win-Maint.log`, is there instead.
 - The repair image, with a `.source.json` record of where it came from and its hash.
+- `ai-cache.jsonl`, when an AI provider describes the events: its answers, kept for 90 days.
+  The API key is not in the work folder: it is in `%ProgramData%\Win-Maint\ai.json`.
 - `pending-undo.jsonl`, only while a step has something to put back (a mounted ISO, the repair
   source policy on WSUS machines, stopped update services). If a run is cut off, the next run, or
   the window after Stop, puts those back.
@@ -289,8 +369,8 @@ pwsh -NoProfile -File tests/Test-Report.ps1 -OutFile sample-report.html
 The last one also writes a sample report from made-up data, to look at in a browser.
 
 `tests/Save-ReportShots.py` and `tests/Test-ReportPage.py` open a report in a headless browser
-(Python Playwright): pictures of every section, and the tabs, sorting, grouping and filters
-worked through. `tests/Test-ReportInIE.ps1` does the same in Internet Explorer's engine on a
+(Python Playwright): pictures of every section, and the tabs, sorting, grouping, filters, the
+drilldowns of the cards and the Ask AI row worked through. `tests/Test-ReportInIE.ps1` does the same in Internet Explorer's engine on a
 Windows test machine. `tests/Start-InDesktopSession.ps1`, `tests/Invoke-WindowTest.ps1` and
 `tests/Save-WindowShot.ps1` drive the window there and take pictures of it.
 

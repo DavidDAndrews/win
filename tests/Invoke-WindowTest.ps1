@@ -16,6 +16,14 @@
       tick:<name>               click a tick box with the mouse; <name> is its name in the
                                 script's XAML (chkVolume, chkBootCheck, chkPreview, ...)
       ticks                     list the window's tick boxes and their state
+      press:<name>              click a button by its name in the XAML (btnAi, btnSave, ...);
+                                for a button of the "AI key" dialog while that is open, whose
+                                Close has the same text as the window's
+      set:<name>:<text>         put text into a box (txtEndpoint, cmbModel, pwdKey); the text of
+                                a password box is not written to steps.txt
+      choose:<name>:<item>      pick an item of a list box by the start of its text
+      read:<name>               note the text of a control (txtAi, txtResult, ...)
+    With the "AI key" dialog open, press, set, choose and read look in the dialog first.
 .EXAMPLE
     Invoke-WindowTest.ps1 -Steps "waitfor:Stop:45;wait:12;click:Stop;waitfor:Yes:10;click:Yes;wait:4;shot:stopped;buttons"
 #>
@@ -70,6 +78,47 @@ function Find-Button([string]$Name) {
     return $null
 }
 
+function Get-Dialog {
+    # The "AI key" dialog, when it is open. Windows may list it beside the window or under it.
+    $element = [Windows.Automation.AutomationElement]
+    $condition = New-Object Windows.Automation.PropertyCondition($element::NameProperty, 'Win-Maint - AI key')
+    $found = $element::RootElement.FindFirst('Children', $condition)
+    if ($found) { return $found }
+    foreach ($window in @(Get-MainWindow)) {
+        $found = $window.FindFirst('Children', $condition)
+        if ($found) { return $found }
+    }
+    return $null
+}
+
+function Find-Control([string]$Name) {
+    # A control by its name in the XAML (WPF gives x:Name as the automation id): in the
+    # "AI key" dialog when that is open, otherwise in the window.
+    $element = [Windows.Automation.AutomationElement]
+    $condition = New-Object Windows.Automation.PropertyCondition($element::AutomationIdProperty, $Name)
+    $dialog = Get-Dialog
+    if ($dialog) {
+        $found = $dialog.FindFirst('Descendants', $condition)
+        if ($found) { return $found }
+    }
+    foreach ($window in @(Get-MainWindow)) {
+        if ($window.Current.Name -eq 'Win-Maint - AI key') { continue }
+        $found = $window.FindFirst('Descendants', $condition)
+        if ($found) { return $found }
+    }
+    return $null
+}
+
+function Get-ControlText($Control) {
+    # What a control shows: its value where it has one, otherwise its name (a text block's
+    # text). A password box has a value that cannot be read.
+    $pattern = $null
+    if ($Control.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        try { return [string]$pattern.Current.Value } catch { return '(not readable)' }
+    }
+    return [string]$Control.Current.Name
+}
+
 function Get-Tick([string]$Name) {
     # The tick boxes of the window, or the one with that name (WPF gives x:Name as the
     # automation id). Each comes with the window it is in.
@@ -122,6 +171,46 @@ try {
             'shot' {
                 $null = & (Join-Path $PSScriptRoot 'Save-WindowShot.ps1') -Path (Join-Path $OutFolder ($parts[1] + '.png'))
                 Add-Note ('shot {0}' -f $parts[1])
+            }
+            'press' {
+                $control = Find-Control $parts[1]
+                if (-not $control) { throw ("control '{0}' not found" -f $parts[1]) }
+                if (-not $control.Current.IsEnabled) { throw ("control '{0}' is disabled" -f $parts[1]) }
+                $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Add-Note ("pressed {0} '{1}'" -f $parts[1], $control.Current.Name)
+            }
+            'set' {
+                $control = Find-Control $parts[1]
+                if (-not $control) { throw ("control '{0}' not found" -f $parts[1]) }
+                # The text may hold colons (an address)
+                $text = ($parts[2..($parts.Count - 1)]) -join ':'
+                $control.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($text)
+                if ($control.Current.ClassName -eq 'PasswordBox') { Add-Note ('set {0}: {1} characters' -f $parts[1], $text.Length) }
+                else { Add-Note ("set {0}: '{1}'" -f $parts[1], (Get-ControlText $control)) }
+            }
+            'choose' {
+                $control = Find-Control $parts[1]
+                if (-not $control) { throw ("control '{0}' not found" -f $parts[1]) }
+                $wanted = ($parts[2..($parts.Count - 1)]) -join ':'
+                $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+                Start-Sleep -Milliseconds 400
+                $element = [Windows.Automation.AutomationElement]
+                $condition = New-Object Windows.Automation.PropertyCondition($element::ControlTypeProperty, [Windows.Automation.ControlType]::ListItem)
+                $chosen = $null
+                foreach ($item in $control.FindAll('Descendants', $condition)) {
+                    if (-not $chosen -and $item.Current.Name -like ($wanted + '*')) { $chosen = $item }
+                }
+                if (-not $chosen) { throw ("'{0}' has no item that starts with '{1}'" -f $parts[1], $wanted) }
+                $chosen.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                $picked = $chosen.Current.Name
+                $control.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+                Start-Sleep -Milliseconds 300
+                Add-Note ("chose '{0}' in {1}" -f $picked, $parts[1])
+            }
+            'read' {
+                $control = Find-Control $parts[1]
+                if (-not $control) { throw ("control '{0}' not found" -f $parts[1]) }
+                Add-Note ("  {0} = '{1}' enabled={2}" -f $parts[1], (Get-ControlText $control), $control.Current.IsEnabled)
             }
             'buttons' {
                 $element = [Windows.Automation.AutomationElement]

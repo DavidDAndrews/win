@@ -5,8 +5,9 @@
     Internet Explorer itself no longer starts on Windows 11, but its engine is still there as
     the WebBrowser control, and a report asks it for its newest mode (document mode 11). This
     shows the report in such a control, runs checks in the page (the script ran, the tabs, a
-    closed part opening, sorting, grouping, the filter, the event list, the sizes of tiles,
-    bars and charts) and takes pictures of the window. It writes ie.txt and ie-*.png into -Out
+    closed part opening, sorting, grouping, the filter, the event list, the drilldowns of the
+    cards and bars, the Ask AI row, the sizes of tiles, bars and charts) and takes pictures of
+    the window. It writes ie.txt and ie-*.png into -Out
     and prints the lines of ie.txt; "script errors: 0" is the line to look for.
 
     Run it in a desktop session of a test machine, not elevated: over winrdp with as_user, as
@@ -126,6 +127,102 @@ Shot 'history'
 Shot 'disk'
 [void](Js 'wmT.top("#problems")')
 Shot 'problems'
+# The drilldowns: a card, a tile or a bar takes the reader to the matching part of the page
+$log.Add('drilldown links: ' + (Js 'document.querySelectorAll("a.go").length') + ', with a filter ' + (Js 'document.querySelectorAll("a.go[data-go]").length'))
+$drill = @'
+window.wmD = {
+  hit: function (a) { var e = document.createEvent("MouseEvents"); e.initMouseEvent("click", true, true, window, 1, 0, 0, 0, 0, false, false, false, false, 0, null); a.dispatchEvent(e); },
+  cls: function (el, name) { return (" " + (el.getAttribute("class") || "") + " ").indexOf(" " + name + " ") >= 0; },
+  problems: function () {
+    var lv = ["crit", "bad", "warn", "info", "all"], o = [], i, j, a, c, n, k;
+    for (i = 0; i < lv.length; i++) {
+      a = document.querySelector("a.go[data-go=\"prob:" + lv[i] + "\"]");
+      if (!a) { continue; }
+      wmD.hit(a);
+      c = document.querySelectorAll("#problems details.pc"); n = 0; k = 0;
+      for (j = 0; j < c.length; j++) { if (c[j].offsetHeight > 0) { n++; if (lv[i] === "all" || wmD.cls(c[j], "v-" + lv[i])) { k++; } } }
+      o.push(lv[i] + " " + k + " of " + n + " shown");
+    }
+    return o.join(", ") + "; chip on: " + ((document.querySelector("a.pfb.on") || {}).getAttribute ? document.querySelector("a.pfb.on").getAttribute("data-go") : "none");
+  },
+  events: function () {
+    var a = document.querySelectorAll("a.go[data-go]"), o = [], seen = {}, all = null, i, j, g, c, n, k;
+    for (i = 0; i < a.length; i++) {
+      g = a[i].getAttribute("data-go");
+      if (g.indexOf("ev:") !== 0 || seen[g]) { continue; }
+      seen[g] = 1;
+      if (g === "ev:123") { all = a[i]; }
+      wmD.hit(a[i]);
+      c = document.querySelectorAll("#evlist details.ev"); n = 0; k = 0;
+      for (j = 0; j < c.length; j++) { if (c[j].offsetHeight > 0) { n++; if (g.substring(3).indexOf(c[j].getAttribute("data-l")) >= 0) { k++; } } }
+      o.push(g + " " + k + " of " + n + " shown");
+    }
+    if (all) { wmD.hit(all); }
+    return o.join(", ");
+  },
+  source: function () {
+    var a = document.querySelector("a.go[data-go^=\"evq:\"]"), c, n = 0, j, q, box = document.getElementById("evq");
+    if (!a) { return "no link"; }
+    wmD.hit(a);
+    c = document.querySelectorAll("#evlist details.ev");
+    for (j = 0; j < c.length; j++) { if (c[j].offsetHeight > 0) { n++; } }
+    q = box.value;
+    box.value = ""; wmT.fire(box, "input"); wmT.fire(box, "keyup");
+    return a.getAttribute("data-go") + " -> filter [" + q + "], " + n + " of " + c.length + " shown";
+  },
+  table: function () {
+    var a = document.querySelector("a.go[data-go^=\"tq:\"]"), g, id, r, n = 0, j, f;
+    if (!a) { return "no link"; }
+    g = a.getAttribute("data-go"); id = g.substring(3).split("|")[0];
+    wmD.hit(a);
+    r = document.querySelectorAll("#" + id + " tbody tr");
+    for (j = 0; j < r.length; j++) { if (r[j].offsetHeight > 0 && r[j].className.indexOf("grp") < 0) { n++; } }
+    f = document.querySelector("#bar-" + id + " input.flt");
+    return g + " -> filter [" + (f ? f.value : "none") + "], " + n + " row(s) shown";
+  },
+  assistants: function () {
+    var rows = document.querySelectorAll(".ai"), s = document.querySelectorAll("select.aip"), i, j, l, v, bad = 0, first, last;
+    if (!s.length) { return "no picker"; }
+    first = s[0].value;
+    last = s[0].options[s[0].options.length - 1].value;
+    s[0].value = last; wmT.fire(s[0], "change");
+    for (i = 0; i < rows.length; i++) {
+      l = rows[i].querySelectorAll("a.aib"); v = [];
+      for (j = 0; j < l.length; j++) { if (l[j].style.display !== "none") { v.push(l[j].getAttribute("data-n")); } }
+      if (v.length !== 1 || v[0] !== last) { bad++; }
+    }
+    return s.length + " pickers in " + rows.length + " rows, " + s[0].options.length + " assistants, at the start " + first + ", chosen " + last + ", rows that do not show it: " + bad;
+  },
+  question: function () {
+    var l = document.querySelectorAll("a.aib"), a = null, i, q, sc, found = 0;
+    for (i = 0; i < l.length; i++) { if (l[i].style.display !== "none") { a = l[i]; break; } }
+    if (!a) { return "no button"; }
+    // The click writes the question into the link; the page must not be left for it
+    window.addEventListener("click", function (ev) { if (ev.target && ev.target.getAttribute && wmD.cls(ev.target, "aib")) { ev.preventDefault(); } }, false);
+    wmD.hit(a);
+    q = decodeURIComponent(a.href);
+    sc = (window.WM && window.WM.scrub) || [];
+    for (i = 0; i < sc.length; i++) { if (sc[i][0] && q.toLowerCase().indexOf(String(sc[i][0]).toLowerCase()) >= 0) { found++; } }
+    return (a.innerText || a.textContent) + " -> " + q.substring(0, 70) + "... (" + q.length + " characters; names of this machine in it: " + found + ")";
+  }
+};
+'ready'
+'@
+$log.Add('drilldown helpers: ' + (Js $drill))
+$log.Add('drilldown problems: ' + (Js 'wmD.problems()'))
+$log.Add('drilldown events: ' + (Js 'wmD.events()'))
+$log.Add('drilldown event source: ' + (Js 'wmD.source()'))
+$log.Add('drilldown table: ' + (Js 'wmD.table()'))
+# The descriptions an AI provider wrote, and the Ask AI row with its box to choose the assistant
+$log.Add('AI: ' + (Js 'document.querySelectorAll(".aix").length') + ' descriptions, ' + (Js 'document.querySelectorAll(".aim").length') + ' marks; ' + (Js '(function () { var p = document.querySelector(".aisum"); return p ? (p.innerText || "").replace(/\s+/g, " ").substring(0, 110) : "no summary line"; })()'))
+$log.Add('assistants: ' + (Js 'wmD.assistants()'))
+$log.Add('question: ' + (Js 'wmD.question()'))
+# A drilldown moves the page a moment after the click: wait for that before going elsewhere
+Wait-Ui 1500
+[void](Js '(function () { var e = document.querySelector("#evlist details.ev"); if (e) { e.setAttribute("open", "open"); } })()')
+Wait-Ui 300
+[void](Js 'wmT.top("#evlist details.ev")')
+Shot 'event-open'
 # The width of the page (90% of the window) and the light and dark button
 [void](Js 'window.scrollTo(0, 0)')
 $log.Add('width at the end: ' + (Js $wide))

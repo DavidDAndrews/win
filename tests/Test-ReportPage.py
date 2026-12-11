@@ -1,6 +1,9 @@
 # Works a report page in a headless browser the way a reader does, and prints what it finds:
 # every tab of the Machine section (with a picture of each), a table sorted both ways, grouped
 # and filtered, a column of sizes sorted, the event list in each order and filtered, a tooltip.
+# Then the drilldowns (a click on a card, a line, a slice or a bar shows what it counts) and the
+# Ask AI row (one assistant chosen in a box, kept by the browser, the question in the address;
+# nothing is sent: the test lets no request out). "drilldowns and assistants: 0 problems".
 # Then David's rule for every HTML report: the page is 90% of the window wide at every width,
 # it opens light, the button at the top right switches to dark and back, the browser keeps
 # the choice, and a printed page is light ("width and theme: 0 problems").
@@ -9,7 +12,9 @@
 # line, "errors: []", is the page's script errors. Made for the
 # sample that Test-Report.ps1 -OutFile writes (the filter word is one of its publishers); a real
 # report works too.
+import re
 import sys
+from urllib.parse import unquote
 from playwright.sync_api import sync_playwright
 page_file, out = sys.argv[1], sys.argv[2]
 scheme = sys.argv[3] if len(sys.argv) > 3 else 'light'
@@ -18,6 +23,8 @@ errors = []
 with sync_playwright() as p:
     b = p.chromium.launch()
     c = b.new_context(viewport={'width': width, 'height': 900})
+    # The page needs no network, and the Ask AI button must not reach an assistant from a test
+    c.route(re.compile(r'^https?://'), lambda r: r.abort())
     pg = c.new_page()
     pg.set_default_timeout(5000)
     pg.on('console', lambda m: errors.append(m.text) if m.type == 'error' else None)
@@ -112,6 +119,123 @@ with sync_playwright() as p:
     pg.wait_for_timeout(400)
     tip = pg.eval_on_selector('#tip', 'x => (x.style.display || getComputedStyle(x).display) + " | " + x.textContent.slice(0, 90)') if pg.query_selector('#tip') else 'no #tip'
     print('tooltip:', tip)
+    # Drilldowns: a click on something that stands for a part of the page shows that part
+    wrong = []
+    def seen(sel):
+        return pg.eval_on_selector_all(sel, 'a => a.filter(function (x) { return x.offsetParent !== null; }).length')
+    def inview(sel):
+        return pg.eval_on_selector(sel, 'x => { var r = x.getBoundingClientRect(); return r.top < window.innerHeight && r.bottom > 0; }')
+    counts = {}
+    for kind in ['crit', 'bad', 'warn', 'info']:
+        counts[kind] = pg.eval_on_selector_all('#problems details.pc.v-' + kind, 'a => a.length')
+    total = sum(counts.values())
+    pg.evaluate('window.scrollTo(0, 0)')
+    pg.click('header a.badge')
+    pg.wait_for_timeout(200)
+    if seen('#problems details.pc') != total or not inview('#problems'):
+        wrong.append('the header result does not show all the problems')
+    for kind in [k for k in counts if counts[k]]:
+        pg.evaluate('window.scrollTo(0, 0)')
+        pg.click('#summary a.ck[data-go="prob:%s"]' % kind)
+        pg.wait_for_timeout(200)
+        shown = seen('#problems details.pc')
+        only = seen('#problems details.pc.v-' + kind)
+        on = pg.eval_on_selector_all('#problems a.pfb.on', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
+        if shown != counts[kind] or only != shown or on != ['prob:' + kind] or not inview('#problems') or pg.evaluate('location.hash') != '#problems':
+            wrong.append('the %s line of the summary shows %s of %s problems, marked %s' % (kind, shown, counts[kind], on))
+    slices = pg.eval_on_selector_all('#summary svg path.go', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
+    for go in slices:
+        pg.evaluate('window.scrollTo(0, 0)')
+        pg.eval_on_selector('#summary svg path.go[data-go="%s"]' % go, 'x => { var e = document.createEvent("MouseEvents"); e.initEvent("click", true, true); x.dispatchEvent(e); }')
+        pg.wait_for_timeout(200)
+        if seen('#problems details.pc') != counts[go.split(':')[1]] or not inview('#problems'):
+            wrong.append('the slice %s shows %s problems' % (go, seen('#problems details.pc')))
+    pg.click('#problems a.pfb[data-go="prob:all"]')
+    if seen('#problems details.pc') != total:
+        wrong.append('"All" does not bring every problem back')
+    print('drilldown problems:', counts, 'slices', slices)
+    levels = {}
+    for lv in ['1', '2', '3']:
+        levels[lv] = pg.eval_on_selector_all('#evlist details.ev.l' + lv, 'a => a.length')
+    for go in pg.eval_on_selector_all('#history a.tile[data-go^="ev:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })'):
+        pg.evaluate('window.scrollTo(0, 0)')
+        pg.click('#history a.tile[data-go="%s"]' % go)
+        pg.wait_for_timeout(200)
+        want = sum(levels[lv] for lv in go.split(':')[1])
+        if seen('#evlist details.ev') != want or not inview('#events'):
+            wrong.append('the tile %s shows %s of %s events' % (go, seen('#evlist details.ev'), want))
+    bars = pg.eval_on_selector_all('#history a.go[data-go^="evq:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
+    for go in bars[:3] + bars[-1:]:
+        pg.evaluate('window.scrollTo(0, 0)')
+        pg.eval_on_selector_all('#history a.go[data-go^="evq:"]', 'function (a, go) { a.filter(function (x) { return x.getAttribute("data-go") === go; })[0].click(); }', go)
+        pg.wait_for_timeout(200)
+        field, value = re.match(r'evq:(source|log):"(.*)"$', go).groups()
+        attr = 'data-s' if field == 'source' else 'data-g'
+        got = pg.eval_on_selector_all('#evlist details.ev', 'function (a, n) { return a.filter(function (x) { return x.offsetParent !== null; }).map(function (x) { return x.getAttribute(n); }); }', attr)
+        want = pg.eval_on_selector_all('#evlist details.ev', 'function (a, p) { return a.filter(function (x) { return x.getAttribute(p[0]) === p[1]; }).length; }', [attr, value])
+        if len(got) != want or want == 0 or set(got) != {value} or pg.input_value('#evq') != go[4:]:
+            wrong.append('the bar %s shows %s, wanted %s of that %s' % (go, got, want, field))
+    pg.fill('#evq', '')
+    print('drilldown events:', levels, 'bars', len(bars))
+    table = pg.eval_on_selector_all('#machine a.go[data-go^="tq:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
+    if table:
+        go = table[0]
+        tid, word = go[3:].split('|', 1)
+        pg.click('.tabs a[data-tab="m-overview"]')
+        pg.eval_on_selector_all('#machine a.go[data-go^="tq:"]', 'function (a, go) { a.filter(function (x) { return x.getAttribute("data-go") === go; })[0].click(); }', go)
+        pg.wait_for_timeout(300)
+        rows = pg.eval_on_selector_all('#%s tbody tr' % tid, 'a => a.filter(function (x) { return x.offsetParent !== null; }).map(function (x) { return x.textContent; })')
+        if not rows or [r for r in rows if word.lower() not in r.lower()] or not inview('#' + tid):
+            wrong.append('the bar %s leaves %s rows of %s in view' % (go, len(rows), tid))
+        print('drilldown table:', go, '->', len(rows), 'row(s)')
+        pg.fill('#bar-%s .flt' % tid, '')
+    for href in pg.eval_on_selector_all('#machine a.go:not([data-go])', 'a => a.map(function (x) { return x.getAttribute("href"); })')[:6]:
+        pg.click('.tabs a[data-tab="m-overview"]')
+        pg.eval_on_selector_all('#m-overview a.go:not([data-go]), #machine > .tiles a.go:not([data-go])', 'function (a, h) { var f = a.filter(function (x) { return x.getAttribute("href") === h; }); if (f[0]) { f[0].click(); } }', href)
+        pg.wait_for_timeout(200)
+        if not pg.eval_on_selector(href, 'x => x.offsetParent !== null') or not inview(href):
+            wrong.append('the link to %s of the Machine section does not show it' % href)
+    step = pg.get_attribute('#summary a.br.go[href^="#log-"]', 'href')
+    pg.evaluate('window.scrollTo(0, 0)')
+    pg.click('#summary a.br.go[href="%s"]' % step)
+    pg.wait_for_timeout(200)
+    if not pg.eval_on_selector(step, 'x => x.hasAttribute("open")') or not inview(step):
+        wrong.append('the step bar does not open %s' % step)
+    # The Ask AI row: one assistant chosen in a box, one button, kept by the browser
+    def rows():
+        return pg.eval_on_selector_all('.ai', 'a => a.map(function (r) { var s = r.querySelector("select.aip"); return [s ? s.value : "", [].slice.call(r.querySelectorAll("a.aib")).filter(function (x) { return x.style.display !== "none"; }).map(function (x) { return x.getAttribute("data-n") + "/" + x.textContent; }).join(",")]; })')
+    first = rows()
+    names = pg.eval_on_selector_all('.ai >> nth=0 >> select.aip option', 'a => a.map(function (x) { return x.value; })')
+    start = first[0][0] if first else ''
+    if not first or [r for r in first if r != [start, '%s/Ask %s' % (start, start)]]:
+        wrong.append('not every Ask AI row shows one button for %s: %s' % (start, first[:2]))
+    other = [n for n in names if n != start][-1]
+    pg.eval_on_selector('#evlist details.ev', 'x => x.setAttribute("open", "open")')
+    pg.select_option('#evlist details.ev >> nth=0 >> select.aip', other)
+    if [r for r in rows() if r != [other, '%s/Ask %s' % (other, other)]]:
+        wrong.append('choosing %s in one row does not change every row' % other)
+    kept = pg.evaluate('localStorage.getItem("win-maint-assistant")')
+    # The click writes the question into the link's address and the browser opens it in a
+    # new tab; the test reads the address and closes the tab (its request was let nowhere)
+    try:
+        with pg.expect_popup(timeout=3000) as pop:
+            pg.click('#evlist details.ev >> nth=0 >> a.aib[data-n="%s"]' % other)
+        pop.value.close()
+    except Exception as e:
+        wrong.append('the Ask button opened no tab: %s' % str(e)[:80])
+    asked = unquote(pg.get_attribute('#evlist details.ev >> nth=0 >> a.aib[data-n="%s"]' % other, 'href') or '')
+    source = pg.get_attribute('#evlist details.ev >> nth=0', 'data-s')
+    base = pg.get_attribute('#evlist details.ev >> nth=0 >> a.aib[data-n="%s"]' % other, 'data-u')
+    if not asked.startswith(base) or source not in asked or 'Windows' not in asked:
+        wrong.append('the Ask button did not put the question in the address: %s' % asked[:160])
+    pg.reload()
+    pg.wait_for_timeout(300)
+    again = rows()
+    if kept != other or [r for r in again if r != [other, '%s/Ask %s' % (other, other)]]:
+        wrong.append('the chosen assistant is not kept after a reload: %s, %s' % (kept, again[:1]))
+    print('assistants:', names, '| at the start:', start, '| chosen and kept:', kept, '| rows:', len(first))
+    print('question to %s: %s' % (other, asked[:150].replace('\n', ' / ')))
+    print('drilldowns and assistants: %d problems' % len(wrong), wrong if wrong else '')
     # Width and theme, in a browser that has kept no choice yet
     bad = []
     c2 = b.new_context(viewport={'width': 1600, 'height': 900})
