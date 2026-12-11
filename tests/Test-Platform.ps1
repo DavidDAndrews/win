@@ -14,9 +14,9 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
-foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy') {
+foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -253,6 +253,105 @@ foreach ($b in @(
     )) {
     $got = Test-CleanMgrBusy -Before $b.B -After $b.A -Seconds $b.S
     if ($got -isnot [bool] -or $got -ne $b.Want) { $bad++; 'FAIL disk cleanup {0}: {1} <> {2}' -f $b.T, $got, $b.Want } else { 'ok   disk cleanup {0,-34} {1}' -f $b.T, $(if ($got) { 'working' } else { 'idle' }) }
+}
+
+# The check for a newer version at the start of the script: what a kit list says, how two
+# versions stand to each other, which addresses are asked, what is done and said, and the
+# command line a newly installed script is started with
+$hash = 'A1' * 32
+function New-TestList([string]$Version, [string]$Name = 'Win-Maint.ps1', [string]$Sha = $hash) {
+    '{{"name":"Win-Maint","version":"{0}","files":[{{"name":"{1}","size":892395,"sha256":"{2}"}}]}}' -f $Version, $Name, $Sha
+}
+foreach ($k in @(
+        @{ T = 'a kit list';                  J = (New-TestList '2026.12.11.1'); Want = '2026.12.11.1|Win-Maint.ps1|892395|' + $hash.ToLower() + '|' }
+        @{ T = 'not JSON';                    J = '<html>Not found</html>'; Want = '||||the answer is not a kit list' }
+        @{ T = 'empty';                       J = ''; Want = '||||the answer is not a kit list' }
+        @{ T = 'no version';                  J = '{"files":[{"name":"Win-Maint.ps1","sha256":"' + $hash + '"}]}'; Want = '||||the kit list names no version' }
+        @{ T = 'a version that is none';      J = (New-TestList 'newest'); Want = '||||the kit list names no version' }
+        @{ T = 'a path as a file name';       J = (New-TestList '2026.12.11.1' '..\\evil.ps1'); Want = '||||the kit list has an entry this script does not take: ..\evil.ps1' }
+        @{ T = 'a hash that is none';         J = (New-TestList '2026.12.11.1' 'Win-Maint.ps1' 'abc'); Want = '||||the kit list has an entry this script does not take: Win-Maint.ps1' }
+        @{ T = 'without the script';          J = (New-TestList '2026.12.11.1' 'Other.ps1'); Want = '||||the kit list does not name Win-Maint.ps1' }
+        @{ T = 'no files';                    J = '{"version":"2026.12.11.1","files":[]}'; Want = '||||the kit list does not name Win-Maint.ps1' }
+    )) {
+    $kit = ConvertFrom-KitList $k.J
+    $first = @($kit.Files)[0]
+    $got = '{0}|{1}|{2}|{3}|{4}' -f $kit.Version, $(if ($first) { $first.Name }), $(if ($first) { $first.Size }), $(if ($first) { $first.Sha256 }), $kit.Problem
+    if ($got -ne $k.Want) { $bad++; 'FAIL kit list {0}: {1} <> {2}' -f $k.T, $got, $k.Want } else { 'ok   kit list {0,-34} {1}' -f $k.T, $(if ($kit.Problem) { $kit.Problem } else { $kit.Version }) }
+}
+foreach ($v in @(
+        @{ I = '2026.12.11.1'; P = '2026.12.11.2'; Want = 'Newer' }
+        @{ I = '2026.12.11.1'; P = '2026.12.12.1'; Want = 'Newer' }
+        @{ I = '2026.12.9.4';  P = '2026.12.11.1'; Want = 'Newer' }
+        @{ I = '2026.12.11.1'; P = '2027.1.2.1';   Want = 'Newer' }
+        @{ I = '2026.12.11.1'; P = '2026.12.11.1'; Want = 'Same' }
+        @{ I = '2026.12.11.10'; P = '2026.12.11.9'; Want = 'Older' }
+        @{ I = '2026.12.11.1'; P = '2026.12.05.4'; Want = 'Older' }
+        @{ I = '2026.12.11.1'; P = '';             Want = 'Unknown' }
+        @{ I = 'dev';          P = '2026.12.11.1'; Want = 'Unknown' }
+    )) {
+    $got = Compare-KitVersion -Installed $v.I -Published $v.P
+    if ($got -ne $v.Want) { $bad++; 'FAIL version {0} against {1}: {2} <> {3}' -f $v.I, $v.P, $got, $v.Want } else { 'ok   version {0,-14} published {1,-14} {2}' -f $v.I, $v.P, $got }
+}
+foreach ($u in @(
+        @{ T = 'nothing given: GitHub';        G = ''; Want = 'https://daviddandrews.github.io/win, https://raw.githubusercontent.com/DavidDAndrews/win/main / ' }
+        @{ T = 'one address, with a slash';    G = 'https://kit.example.com/win/'; Want = 'https://kit.example.com/win / ' }
+        @{ T = 'two addresses';                G = 'https://a.example.com/k | https://b.example.com/k'; Want = 'https://a.example.com/k, https://b.example.com/k / ' }
+        @{ T = 'http on this machine';         G = 'http://localhost:18766/kit'; Want = 'http://localhost:18766/kit / ' }
+        @{ T = 'http to another machine';      G = 'http://192.168.1.5/kit'; Want = ' / http://192.168.1.5/kit' }
+        @{ T = 'one good, one refused';        G = 'http://kit.example.com|https://kit.example.com'; Want = 'https://kit.example.com / http://kit.example.com' }
+        @{ T = 'not an address';               G = 'C:\kit'; Want = ' / C:\kit' }
+    )) {
+    $list = Get-UpdateSourceList -Given $u.G -BuiltIn $UpdateSources
+    $got = '{0} / {1}' -f ($list.Good -join ', '), ($list.Bad -join ', ')
+    if ($got -ne $u.Want) { $bad++; 'FAIL update source {0}: {1} <> {2}' -f $u.T, $got, $u.Want } else { 'ok   update source {0,-34} {1}' -f $u.T, $got }
+}
+$here = '2026.12.11.1'
+function New-TestKit([string]$Version, [bool]$Ok = $true, [bool]$Reached = $true, [string[]]$Problems = @()) {
+    @{ Ok = $Ok; Reached = $Reached; Source = 'https://daviddandrews.github.io/win'; Version = $Version; Files = @(); Problems = $Problems }
+}
+foreach ($d in @(
+        @{ T = 'the same version';                K = (New-TestKit $here); Ask = $true; Want = 'None'; Says = 'This is the newest published version of Win-Maint (2026.12.11.1).'; Short = 'the newest'; Note = '' }
+        @{ T = 'installed is newer';              K = (New-TestKit '2026.12.05.4'); Ask = $true; Want = 'None'; Says = 'newer than the published one (2026.12.05.4)'; Short = 'newer than the published 2026.12.05.4'; Note = '' }
+        @{ T = 'newer, a person is there';        K = (New-TestKit '2026.12.12.1'); Ask = $true; Want = 'Ask'; Says = 'A newer version of Win-Maint is published: 2026.12.12.1. Installed here: 2026.12.11.1.'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'newer, unattended';               K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'Nobody is asked in an unattended run'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'newer, unattended: the launcher'; K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'irm daviddandrews.github.io/win | iex'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'newer, a preview at the console'; K = (New-TestKit '2026.12.12.1'); Ask = $false; Preview = $true; Want = 'Tell'; Says = 'A preview changes nothing'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'newer, own address, unattended';  K = (New-TestKit '2026.12.12.1'); Ask = $false; Custom = $true; Want = 'Tell'; Says = 'To update, start Win-Maint at a desktop'; Not = 'irm '; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'no connection';                   K = (New-TestKit '' $false $false @('daviddandrews.github.io: The remote name could not be resolved', 'raw.githubusercontent.com: no answer within 6 seconds')); Ask = $true; Want = 'Unreachable'
+           Says = 'its repository on GitHub (daviddandrews.github.io/win) cannot be reached from this machine'; Short = 'newest version not checked'
+           Note = 'Win-Maint could not check whether it is the newest version: its repository on GitHub (daviddandrews.github.io/win) cannot be reached from this machine. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'no connection: the reasons';      K = (New-TestKit '' $false $false @('daviddandrews.github.io: The remote name could not be resolved')); Ask = $true; Want = 'Unreachable'; Says = '  daviddandrews.github.io: The remote name could not be resolved'; Short = 'newest version not checked' }
+        @{ T = 'no connection: it goes on';       K = (New-TestKit '' $false $false @('x: y')); Ask = $false; Want = 'Unreachable'; Says = 'The run goes on with the installed version, 2026.12.11.1.'; Short = 'newest version not checked' }
+        @{ T = 'an answer that is no kit list';   K = (New-TestKit '' $false $true @('daviddandrews.github.io: the address answered 404 Not Found')); Ask = $true; Want = 'Unreachable'; Says = 'answered, but not with a kit list'; Short = 'newest version not checked' }
+        @{ T = 'own address not reachable';       K = (New-TestKit '' $false $false @('localhost: refused')); Ask = $true; Custom = $true; Want = 'Unreachable'; Says = 'the address given with -UpdateSource cannot be reached from this machine'; Short = 'newest version not checked' }
+        @{ T = 'only a refused address';          K = (New-TestKit '' $false $false); Ask = $true; Custom = $true; R = @('http://192.168.1.5/kit'); Want = 'Unreachable'; Says = 'Not asked for the published version: http://192.168.1.5/kit.'; Short = 'newest version not checked'
+           Note = 'Win-Maint could not check whether it is the newest version: there is no address to ask. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'no kit at all';                   K = $null; Ask = $true; Want = 'Unreachable'; Says = 'there is no address to ask'; Short = 'newest version not checked' }
+    )) {
+    $refused = if ($d.R) { [string[]]$d.R } else { [string[]]@() }
+    $decision = Get-UpdateDecision -Installed $here -Kit $d.K -CanAsk $d.Ask -Preview ([bool]$d.Preview) -Custom ([bool]$d.Custom) -Refused $refused
+    $said = @(foreach ($line in $decision.Lines) { $line.Text }) -join "`n"
+    $yellow = @(foreach ($line in $decision.Lines) { if ($line.Color -eq 'Yellow') { 1 } }).Count
+    $problem = ''
+    if ($decision.Action -ne $d.Want) { $problem = 'action {0} <> {1}' -f $decision.Action, $d.Want }
+    elseif (-not $said.Contains($d.Says)) { $problem = 'does not say "{0}": {1}' -f $d.Says, $said }
+    elseif ($d.Not -and $said.Contains($d.Not)) { $problem = 'says "{0}"' -f $d.Not }
+    elseif ($decision.Short -ne $d.Short) { $problem = 'short "{0}" <> "{1}"' -f $decision.Short, $d.Short }
+    elseif ($d.ContainsKey('Note') -and $decision.Note -ne $d.Note) { $problem = 'note "{0}" <> "{1}"' -f $decision.Note, $d.Note }
+    elseif ($d.Want -eq 'None' -and ($yellow -ne 0 -or $decision.Note)) { $problem = 'a current version must not be a notice' }
+    elseif ($d.Want -ne 'None' -and $yellow -eq 0) { $problem = 'nothing is said in yellow' }
+    elseif ($d.Want -in 'Tell', 'Unreachable' -and -not $decision.Note) { $problem = 'no note for the log of the engine' }
+    if ($problem) { $bad++; 'FAIL update decision {0}: {1}' -f $d.T, $problem } else { 'ok   update decision {0,-34} {1}' -f $d.T, $decision.Action }
+}
+$bound = @{ WhatIf = [switch]$true; NoRestart = [switch]$true; Silent = [switch]$false; WorkFolder = 'C:\Win Maint\work'; ProfileAge = 45; IsoShareUrl = ''; NoUpdateCheck = [switch]$true; AiModel = 'a "quoted" name' }
+foreach ($r in @(
+        @{ T = 'no parameters';     B = @{}; Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -NoUpdateCheck' }
+        @{ T = 'none at all';       B = $null; Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -NoUpdateCheck' }
+        @{ T = 'switches and values'; B = $bound
+           Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -AiModel "a \"quoted\" name" -IsoShareUrl "" -NoRestart -ProfileAge "45" -WhatIf -WorkFolder "C:\Win Maint\work" -NoUpdateCheck' }
+    )) {
+    $got = Get-RelaunchArgument -Path 'C:\Win-Maint\Win-Maint.ps1' -Bound $r.B
+    if ($got -ne $r.Want) { $bad++; 'FAIL relaunch {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   relaunch {0,-34} {1}' -f $r.T, $got }
 }
 
 "$bad failure(s) in $($cases.Count) platform cases"

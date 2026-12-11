@@ -68,12 +68,41 @@ powershell -ExecutionPolicy Bypass -File C:\Win-Maint\Win-Maint.ps1
 .\Win-Maint.ps1 -WhatIf                # show what it would do; changes nothing
 .\Win-Maint.ps1 -NoGui -NoRestart      # console, no restart at the end
 .\Win-Maint.ps1 -SetAiKey              # store an AI provider's API key for the report (see below)
+.\Win-Maint.ps1 -NoUpdateCheck         # don't ask GitHub for a newer version first (see below)
 Get-Help .\Win-Maint.ps1 -Full         # every option
 ```
 
 It needs Windows PowerShell 5.1, which Windows 10, Windows 11 and Server 2016 and later already
 have. On Windows 7, 8.1 and Server 2008 R2, 2012 and 2012 R2, install Windows Management
 Framework 5.1 first (the launcher and PowerShell itself say so if it is missing).
+
+### The check for a newer version
+
+Before anything else, Win-Maint asks its home on GitHub whether a newer version is published:
+one small request for the kit list at `daviddandrews.github.io/win` and, if that does not answer,
+at `raw.githubusercontent.com/DavidDAndrews/win`. The request carries Win-Maint's version and
+nothing about the machine.
+
+- **This is the newest version**: one line says so, and the run starts.
+- **A newer version is published**: Win-Maint says which one and asks whether to install it now.
+  In the window that is a dialog with **Update now** and **Not now**; in the console it is a
+  question answered with `Y` or `N`. **Update now** downloads the new script, checks it against
+  the SHA256 in the kit list, puts it in place of the installed one and starts it with the same
+  options. Nothing is replaced unless the whole download arrived and matched. **Not now**, or no
+  answer within 60 seconds, runs the installed version.
+- **GitHub cannot be reached** (no internet connection, a firewall, a proxy that says no):
+  Win-Maint says that its repository on GitHub cannot be reached, with the reason, and goes on
+  with the installed version. It waits six seconds for each of the two addresses at most.
+
+Nobody is asked where nobody is there to answer. A scheduled task, a remote PowerShell session
+and a run with `-NoCountdown` say that a newer version is published and run the installed one,
+and so does a preview at the console (`-WhatIf`), which changes nothing. What the check found is
+in the run's log, and a newer version or an unreachable GitHub is also under **Notes from the
+run** in the report, so it is seen afterwards.
+
+`-NoUpdateCheck` leaves the check out. `-UpdateSource <address>` asks another address in place
+of GitHub: a folder on a web server that holds `Win-Maint.kit.json` and `Win-Maint.ps1`, over
+`https`, or over `http` on the machine itself (several addresses are separated by `|`).
 
 ## The window
 
@@ -89,6 +118,9 @@ Framework 5.1 first (the launcher and PowerShell itself say so if it is missing)
   goes on with it from where it stopped; changing an option pauses it too. **Start now** starts
   at once.
 - **Preview only** runs everything as `-WhatIf`: it lists what would happen and changes nothing.
+- When a **newer version** is published, a dialog asks before the window opens (see "The check
+  for a newer version" above). The line under the title says what the check found: the newest,
+  a newer version is published, or not checked.
 - **Stop** ends the run and whatever it started (DISM, SFC, Disk Cleanup), after a question.
 - A finished run **restarts the machine after 30 seconds**. "Cancel restart" stops that.
 - **Open the report when done** shows the run's report in the browser when the run ends. If the
