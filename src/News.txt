@@ -1,0 +1,6 @@
+2026.12.11.3
+- The update is safer: the kit list is signed, the new script is checked before it replaces the old one, and the old one comes back if the new one does not start.
+- New at the question: what is new in the version, and "Skip this version". -AutoUpdate installs without asking, for runs nobody watches.
+- Win-Maint's folder now gets permissions of its own, so that only administrators can change the script that runs as administrator.
+- Get-Help shows the script's help again, and a relative -IsoPath or -WorkFolder still points to the same place after an update or the restart as administrator.
+- The report's Options line no longer shows switches the script passes to itself, or the address given with -UpdateSource.

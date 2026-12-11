@@ -14,9 +14,9 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
-foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName') {
+foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -256,20 +256,27 @@ foreach ($b in @(
 }
 
 # The check for a newer version at the start of the script: what a kit list says, how two
-# versions stand to each other, which addresses are asked, what is done and said, and the
-# command line a newly installed script is started with
+# versions stand to each other, which addresses are asked, what is done and said, the
+# signature of a kit list, and the command line the script starts itself again with
 $hash = 'A1' * 32
-function New-TestList([string]$Version, [string]$Name = 'Win-Maint.ps1', [string]$Sha = $hash) {
-    '{{"name":"Win-Maint","version":"{0}","files":[{{"name":"{1}","size":892395,"sha256":"{2}"}}]}}' -f $Version, $Name, $Sha
+function New-TestList([string]$Version, [string]$Name = 'Win-Maint.ps1', [string]$Sha = $hash, [string]$More = '') {
+    '{{"name":"Win-Maint","version":"{0}","files":[{{"name":"{1}","size":892395,"sha256":"{2}"}}]{3}}}' -f $Version, $Name, $Sha, $More
 }
 foreach ($k in @(
         @{ T = 'a kit list';                  J = (New-TestList '2026.12.11.1'); Want = '2026.12.11.1|Win-Maint.ps1|892395|' + $hash.ToLower() + '|' }
+        @{ T = 'the version as it is written'; J = (New-TestList '2026.12.05.4'); Want = '2026.12.05.4|Win-Maint.ps1|892395|' + $hash.ToLower() + '|' }
         @{ T = 'not JSON';                    J = '<html>Not found</html>'; Want = '||||the answer is not a kit list' }
         @{ T = 'empty';                       J = ''; Want = '||||the answer is not a kit list' }
         @{ T = 'no version';                  J = '{"files":[{"name":"Win-Maint.ps1","sha256":"' + $hash + '"}]}'; Want = '||||the kit list names no version' }
         @{ T = 'a version that is none';      J = (New-TestList 'newest'); Want = '||||the kit list names no version' }
+        @{ T = 'a version and a line feed';   J = (New-TestList '2026.12.11.3\n'); Want = '||||the kit list names no version' }
+        @{ T = 'a version after a space';     J = (New-TestList ' 2026.12.11.3'); Want = '||||the kit list names no version' }
+        @{ T = 'a version with a sign';       J = (New-TestList '+2026.12.11.3'); Want = '||||the kit list names no version' }
+        @{ T = 'a version and more text';     J = (New-TestList '2026.12.11.3 (run this)'); Want = '||||the kit list names no version' }
         @{ T = 'a path as a file name';       J = (New-TestList '2026.12.11.1' '..\\evil.ps1'); Want = '||||the kit list has an entry this script does not take: ..\evil.ps1' }
+        @{ T = 'a file name and a line feed'; J = (New-TestList '2026.12.11.1' 'Win-Maint.ps1\n'); Want = '||||the kit list has an entry this script does not take: Win-Maint.ps1' }
         @{ T = 'a hash that is none';         J = (New-TestList '2026.12.11.1' 'Win-Maint.ps1' 'abc'); Want = '||||the kit list has an entry this script does not take: Win-Maint.ps1' }
+        @{ T = 'a hash and a line feed';      J = (New-TestList '2026.12.11.1' 'Win-Maint.ps1' ($hash + '\n')); Want = '||||the kit list has an entry this script does not take: Win-Maint.ps1' }
         @{ T = 'without the script';          J = (New-TestList '2026.12.11.1' 'Other.ps1'); Want = '||||the kit list does not name Win-Maint.ps1' }
         @{ T = 'no files';                    J = '{"version":"2026.12.11.1","files":[]}'; Want = '||||the kit list does not name Win-Maint.ps1' }
     )) {
@@ -277,6 +284,70 @@ foreach ($k in @(
     $first = @($kit.Files)[0]
     $got = '{0}|{1}|{2}|{3}|{4}' -f $kit.Version, $(if ($first) { $first.Name }), $(if ($first) { $first.Size }), $(if ($first) { $first.Sha256 }), $kit.Problem
     if ($got -ne $k.Want) { $bad++; 'FAIL kit list {0}: {1} <> {2}' -f $k.T, $got, $k.Want } else { 'ok   kit list {0,-34} {1}' -f $k.T, $(if ($kit.Problem) { $kit.Problem } else { $kit.Version }) }
+}
+# What is new, and the signature, as they are read out of a kit list
+$long = 'x' * 200
+$withNotes = ConvertFrom-KitList (New-TestList '2026.12.12.1' 'Win-Maint.ps1' $hash (',"notes":["first point","  two\nlines  and  spaces ","caf\u00e9 \u2014 dash","' + $long + '","","five","six","seven","eight"],"signature":"QUJD+/8="'))
+foreach ($n in @(
+        @{ T = 'how many are taken';          Got = [string]@($withNotes.Notes).Count; Want = [string]$UpdateNotesMax }
+        @{ T = 'a plain line';                Got = $withNotes.Notes[0]; Want = 'first point' }
+        @{ T = 'on one line';                 Got = $withNotes.Notes[1]; Want = 'two lines and spaces' }
+        @{ T = 'ASCII only';                  Got = $withNotes.Notes[2]; Want = 'caf dash' }
+        @{ T = 'not longer than the limit';   Got = [string]$withNotes.Notes[3].Length; Want = [string]$UpdateNoteLength }
+        @{ T = 'a cut line says so';          Got = $withNotes.Notes[3].Substring($UpdateNoteLength - 3); Want = '...' }
+        @{ T = 'an empty line is left out';   Got = $withNotes.Notes[4]; Want = 'five' }
+        @{ T = 'a signature';                 Got = $withNotes.Signature; Want = 'QUJD+/8=' }
+        @{ T = 'a signature that is none';    Got = (ConvertFrom-KitList (New-TestList '2026.12.12.1' 'Win-Maint.ps1' $hash ',"signature":"QUJD and more"')).Signature; Want = '' }
+        @{ T = 'no notes, no signature';      Got = ('{0}|{1}' -f @((ConvertFrom-KitList (New-TestList '2026.12.12.1')).Notes).Count, (ConvertFrom-KitList (New-TestList '2026.12.12.1')).Signature); Want = '0|' }
+    )) {
+    if ($n.Got -cne $n.Want) { $bad++; 'FAIL kit notes {0}: {1} <> {2}' -f $n.T, $n.Got, $n.Want } else { 'ok   kit notes {0,-33} {1}' -f $n.T, $n.Got }
+}
+$sample = @{ Version = '2026.12.12.1'; Files = @(@{ Name = 'Win-Maint.ps1'; Size = 892395L; Sha256 = $hash.ToLower() }); Notes = @('first point', 'second point') }
+$signingText = Get-KitSigningText $sample
+$wantText = "Win-Maint kit`nversion 2026.12.12.1`nfile Win-Maint.ps1 892395 " + $hash.ToLower() + "`nnote first point`nnote second point`n"
+if ($signingText -cne $wantText) { $bad++; 'FAIL signing text: {0}' -f ($signingText -replace "`n", '\n') } else { 'ok   signing text                        {0} lines' -f ($signingText -split "`n").Count }
+# Two throwaway keys: a signature must fit the text and one of the keys it is checked with
+$keyA = New-Object Security.Cryptography.RSACryptoServiceProvider(2048)
+$keyB = New-Object Security.Cryptography.RSACryptoServiceProvider(2048)
+$publicA = $keyA.ToXmlString($false)
+$publicB = $keyB.ToXmlString($false)
+$signed = [Convert]::ToBase64String($keyA.SignData([Text.Encoding]::UTF8.GetBytes($signingText), [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1))
+$otherVersion = Get-KitSigningText @{ Version = '2026.12.12.2'; Files = $sample.Files; Notes = $sample.Notes }
+$otherHash = Get-KitSigningText @{ Version = $sample.Version; Files = @(@{ Name = 'Win-Maint.ps1'; Size = 892395L; Sha256 = ('b2' * 32) }); Notes = $sample.Notes }
+$otherNote = Get-KitSigningText @{ Version = $sample.Version; Files = $sample.Files; Notes = @('first point', 'another point') }
+foreach ($s in @(
+        @{ T = 'the right key';                Text = $signingText; Sig = $signed; Keys = @($publicA); Want = $true }
+        @{ T = 'the second of two keys';       Text = $signingText; Sig = $signed; Keys = @($publicB, $publicA); Want = $true }
+        @{ T = 'another key';                  Text = $signingText; Sig = $signed; Keys = @($publicB); Want = $false }
+        @{ T = 'another version';              Text = $otherVersion; Sig = $signed; Keys = @($publicA); Want = $false }
+        @{ T = 'another hash';                 Text = $otherHash; Sig = $signed; Keys = @($publicA); Want = $false }
+        @{ T = 'another note';                 Text = $otherNote; Sig = $signed; Keys = @($publicA); Want = $false }
+        @{ T = 'no signature';                 Text = $signingText; Sig = ''; Keys = @($publicA); Want = $false }
+        @{ T = 'a signature that is none';     Text = $signingText; Sig = 'QUJD'; Keys = @($publicA); Want = $false }
+        @{ T = 'not base64';                   Text = $signingText; Sig = '***'; Keys = @($publicA); Want = $false }
+        @{ T = 'no key';                       Text = $signingText; Sig = $signed; Keys = @(); Want = $false }
+        @{ T = 'a key that is none';           Text = $signingText; Sig = $signed; Keys = @('<RSAKeyValue>', $publicA); Want = $true }
+        @{ T = 'not with the script''s keys';  Text = $signingText; Sig = $signed; Keys = $UpdateKeys; Want = $false }
+    )) {
+    $got = Test-KitSignature -Text $s.Text -Signature $s.Sig -Keys ([string[]]$s.Keys)
+    if ($got -isnot [bool] -or $got -ne $s.Want) { $bad++; 'FAIL signature {0}: {1} <> {2}' -f $s.T, $got, $s.Want } else { 'ok   signature {0,-33} {1}' -f $s.T, $(if ($got) { 'taken' } else { 'refused' }) }
+}
+$keyA.Dispose()
+$keyB.Dispose()
+# The keys in the script itself: each one a public RSA key of a size worth having
+if (@($UpdateKeys).Count -lt 1) { $bad++; 'FAIL the script holds no signing key' }
+foreach ($key in @($UpdateKeys)) {
+    $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+    try {
+        $rsa.FromXmlString($key)
+        # The private half must not be there: asking for it has to fail
+        $private = $true
+        try { $null = $rsa.ExportParameters($true) } catch { $private = $false }
+        if ($rsa.KeySize -lt 3072 -or $private -or $key -match '<(P|Q|D|DP|DQ|InverseQ)>') { $bad++; 'FAIL signing key in the script: {0} bits, private half there: {1}' -f $rsa.KeySize, $private }
+        else { 'ok   signing key in the script           {0} bits, the public half' -f $rsa.KeySize }
+    }
+    catch { $bad++; 'FAIL signing key in the script: {0}' -f $_.Exception.Message }
+    finally { $rsa.Dispose() }
 }
 foreach ($v in @(
         @{ I = '2026.12.11.1'; P = '2026.12.11.2'; Want = 'Newer' }
@@ -306,30 +377,45 @@ foreach ($u in @(
     if ($got -ne $u.Want) { $bad++; 'FAIL update source {0}: {1} <> {2}' -f $u.T, $got, $u.Want } else { 'ok   update source {0,-34} {1}' -f $u.T, $got }
 }
 $here = '2026.12.11.1'
-function New-TestKit([string]$Version, [bool]$Ok = $true, [bool]$Reached = $true, [string[]]$Problems = @()) {
-    @{ Ok = $Ok; Reached = $Reached; Source = 'https://daviddandrews.github.io/win'; Version = $Version; Files = @(); Problems = $Problems }
+function New-TestKit([string]$Version, [bool]$Ok = $true, [bool]$Reached = $true, [string[]]$Problems = @(), [string[]]$Notes = @()) {
+    @{ Ok = $Ok; Reached = $Reached; Source = 'https://daviddandrews.github.io/win'; Version = $Version; Files = @(); Notes = $Notes; Problems = $Problems }
 }
+$tellNote = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.'
 foreach ($d in @(
         @{ T = 'the same version';                K = (New-TestKit $here); Ask = $true; Want = 'None'; Says = 'This is the newest published version of Win-Maint (2026.12.11.1).'; Short = 'the newest'; Note = '' }
         @{ T = 'installed is newer';              K = (New-TestKit '2026.12.05.4'); Ask = $true; Want = 'None'; Says = 'newer than the published one (2026.12.05.4)'; Short = 'newer than the published 2026.12.05.4'; Note = '' }
-        @{ T = 'newer, a person is there';        K = (New-TestKit '2026.12.12.1'); Ask = $true; Want = 'Ask'; Says = 'A newer version of Win-Maint is published: 2026.12.12.1. Installed here: 2026.12.11.1.'; Short = 'version 2026.12.12.1 is published'; Note = '' }
-        @{ T = 'newer, unattended';               K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'Nobody is asked in an unattended run'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
-        @{ T = 'newer, unattended: the launcher'; K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'irm daviddandrews.github.io/win | iex'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
-        @{ T = 'newer, a preview at the console'; K = (New-TestKit '2026.12.12.1'); Ask = $false; Preview = $true; Want = 'Tell'; Says = 'A preview changes nothing'; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
-        @{ T = 'newer, own address, unattended';  K = (New-TestKit '2026.12.12.1'); Ask = $false; Custom = $true; Want = 'Tell'; Says = 'To update, start Win-Maint at a desktop'; Not = 'irm '; Short = 'version 2026.12.12.1 is published'; Note = 'A newer version of Win-Maint is published: 2026.12.12.1. This run uses the installed version, 2026.12.11.1.' }
+        @{ T = 'newer, a person is there';        K = (New-TestKit '2026.12.12.1'); Ask = $true; Want = 'Ask'; Says = 'A newer version of Win-Maint is published: 2026.12.12.1. Installed here: 2026.12.11.1.'; Not = 'What is new'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'newer, with what is new';         K = (New-TestKit '2026.12.12.1' $true $true @() @('first point', 'second point')); Ask = $true; Want = 'Ask'; Says = "What is new in 2026.12.12.1:`n  - first point`n  - second point"; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'newer, unattended';               K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'Nobody is asked in an unattended run'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'newer, unattended: how to';       K = (New-TestKit '2026.12.12.1'); Ask = $false; Want = 'Tell'; Says = 'To update, start Win-Maint at a desktop, or start it with -AutoUpdate, or run:  irm daviddandrews.github.io/win | iex'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'newer, -NoCountdown at a desktop'; K = (New-TestKit '2026.12.12.1'); Ask = $false; NotAsked = 'NoCountdown'; Want = 'Tell'; Says = 'A run that starts at once (-NoCountdown) asks nobody'; Not = 'unattended'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'newer, a preview at the console'; K = (New-TestKit '2026.12.12.1'); Ask = $false; Preview = $true; Want = 'Tell'; Says = 'A preview changes nothing'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'newer, own address, unattended';  K = (New-TestKit '2026.12.12.1'); Ask = $false; Custom = $true; Want = 'Tell'; Says = 'To update, start Win-Maint at a desktop'; Not = 'irm '; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'newer, -AutoUpdate, unattended';  K = (New-TestKit '2026.12.12.1'); Ask = $false; Auto = $true; Want = 'Install'; Says = 'It is installed now, without a question (-AutoUpdate).'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'newer, -AutoUpdate, a person';    K = (New-TestKit '2026.12.12.1'); Ask = $true; Auto = $true; Want = 'Install'; Says = 'It is installed now, without a question (-AutoUpdate).'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = '-AutoUpdate in a preview';        K = (New-TestKit '2026.12.12.1'); Ask = $false; Auto = $true; Preview = $true; Want = 'Tell'; Says = 'A preview changes nothing'; Not = 'It is installed now'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = '-AutoUpdate, a preview, a window'; K = (New-TestKit '2026.12.12.1'); Ask = $true; Auto = $true; Preview = $true; Want = 'Ask'; Says = 'A newer version of Win-Maint is published'; Not = 'It is installed now'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'the skipped version';             K = (New-TestKit '2026.12.12.1'); Ask = $true; Skipped = '2026.12.12.1'; Want = 'Skipped'; Says = 'It was skipped on this machine, so it is not offered again'; Short = 'version 2026.12.12.1 is published and was skipped'; Note = '' }
+        @{ T = 'newer than the skipped one';      K = (New-TestKit '2026.12.12.1'); Ask = $true; Skipped = '2026.12.11.5'; Want = 'Ask'; Says = 'A newer version of Win-Maint is published: 2026.12.12.1.'; Not = 'skipped'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'skipped, but -AutoUpdate';        K = (New-TestKit '2026.12.12.1'); Ask = $false; Auto = $true; Skipped = '2026.12.12.1'; Want = 'Install'; Says = 'It is installed now'; Short = 'version 2026.12.12.1 is published'; Note = '' }
+        @{ T = 'a copy under another name';       K = (New-TestKit '2026.12.12.1'); Ask = $true; Renamed = 'Copy of Win-Maint.ps1'; Want = 'Tell'; Says = 'This copy is named Copy of Win-Maint.ps1, not Win-Maint.ps1, so it is not replaced'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'another name and -AutoUpdate';    K = (New-TestKit '2026.12.12.1'); Ask = $false; Auto = $true; Renamed = 'wm.ps1'; Want = 'Tell'; Says = 'so it is not replaced'; Not = 'It is installed now'; Short = 'version 2026.12.12.1 is published'; Note = $tellNote }
+        @{ T = 'another name, the same version';  K = (New-TestKit $here); Ask = $true; Renamed = 'wm.ps1'; Want = 'None'; Says = 'This is the newest published version'; Short = 'the newest'; Note = '' }
         @{ T = 'no connection';                   K = (New-TestKit '' $false $false @('daviddandrews.github.io: The remote name could not be resolved', 'raw.githubusercontent.com: no answer within 6 seconds')); Ask = $true; Want = 'Unreachable'
            Says = 'its repository on GitHub (daviddandrews.github.io/win) cannot be reached from this machine'; Short = 'newest version not checked'
            Note = 'Win-Maint could not check whether it is the newest version: its repository on GitHub (daviddandrews.github.io/win) cannot be reached from this machine. This run uses the installed version, 2026.12.11.1.' }
         @{ T = 'no connection: the reasons';      K = (New-TestKit '' $false $false @('daviddandrews.github.io: The remote name could not be resolved')); Ask = $true; Want = 'Unreachable'; Says = '  daviddandrews.github.io: The remote name could not be resolved'; Short = 'newest version not checked' }
         @{ T = 'no connection: it goes on';       K = (New-TestKit '' $false $false @('x: y')); Ask = $false; Want = 'Unreachable'; Says = 'The run goes on with the installed version, 2026.12.11.1.'; Short = 'newest version not checked' }
-        @{ T = 'an answer that is no kit list';   K = (New-TestKit '' $false $true @('daviddandrews.github.io: the address answered 404 Not Found')); Ask = $true; Want = 'Unreachable'; Says = 'answered, but not with a kit list'; Short = 'newest version not checked' }
+        @{ T = 'no connection and -AutoUpdate';   K = (New-TestKit '' $false $false @('x: y')); Ask = $false; Auto = $true; Want = 'Unreachable'; Says = 'The run goes on with the installed version, 2026.12.11.1.'; Short = 'newest version not checked' }
+        @{ T = 'an answer that is no kit list';   K = (New-TestKit '' $false $true @('daviddandrews.github.io: the address answered 404 Not Found')); Ask = $true; Want = 'Unreachable'; Says = 'did not give a kit list this script takes'; Not = 'cannot be reached'; Short = 'newest version not checked' }
+        @{ T = 'a kit list that is not signed';   K = (New-TestKit '' $false $true @('daviddandrews.github.io: the kit list is not signed')); Ask = $true; Want = 'Unreachable'; Says = '  daviddandrews.github.io: the kit list is not signed'; Short = 'newest version not checked' }
         @{ T = 'own address not reachable';       K = (New-TestKit '' $false $false @('localhost: refused')); Ask = $true; Custom = $true; Want = 'Unreachable'; Says = 'the address given with -UpdateSource cannot be reached from this machine'; Short = 'newest version not checked' }
         @{ T = 'only a refused address';          K = (New-TestKit '' $false $false); Ask = $true; Custom = $true; R = @('http://192.168.1.5/kit'); Want = 'Unreachable'; Says = 'Not asked for the published version: http://192.168.1.5/kit.'; Short = 'newest version not checked'
            Note = 'Win-Maint could not check whether it is the newest version: there is no address to ask. This run uses the installed version, 2026.12.11.1.' }
         @{ T = 'no kit at all';                   K = $null; Ask = $true; Want = 'Unreachable'; Says = 'there is no address to ask'; Short = 'newest version not checked' }
     )) {
     $refused = if ($d.R) { [string[]]$d.R } else { [string[]]@() }
-    $decision = Get-UpdateDecision -Installed $here -Kit $d.K -CanAsk $d.Ask -Preview ([bool]$d.Preview) -Custom ([bool]$d.Custom) -Refused $refused
+    $decision = Get-UpdateDecision -Installed $here -Kit $d.K -CanAsk $d.Ask -Preview ([bool]$d.Preview) -Custom ([bool]$d.Custom) -Refused $refused -NotAsked ([string]$d.NotAsked) -Renamed ([string]$d.Renamed) -Auto ([bool]$d.Auto) -Skipped ([string]$d.Skipped)
     $said = @(foreach ($line in $decision.Lines) { $line.Text }) -join "`n"
     $yellow = @(foreach ($line in $decision.Lines) { if ($line.Color -eq 'Yellow') { 1 } }).Count
     $problem = ''
@@ -338,20 +424,110 @@ foreach ($d in @(
     elseif ($d.Not -and $said.Contains($d.Not)) { $problem = 'says "{0}"' -f $d.Not }
     elseif ($decision.Short -ne $d.Short) { $problem = 'short "{0}" <> "{1}"' -f $decision.Short, $d.Short }
     elseif ($d.ContainsKey('Note') -and $decision.Note -ne $d.Note) { $problem = 'note "{0}" <> "{1}"' -f $decision.Note, $d.Note }
-    elseif ($d.Want -eq 'None' -and ($yellow -ne 0 -or $decision.Note)) { $problem = 'a current version must not be a notice' }
-    elseif ($d.Want -ne 'None' -and $yellow -eq 0) { $problem = 'nothing is said in yellow' }
+    elseif ($d.Want -in 'None', 'Skipped' -and ($yellow -ne 0 -or $decision.Note)) { $problem = 'a version that is not offered must not be a notice' }
+    elseif ($d.Want -notin 'None', 'Skipped' -and $yellow -eq 0) { $problem = 'nothing is said in yellow' }
     elseif ($d.Want -in 'Tell', 'Unreachable' -and -not $decision.Note) { $problem = 'no note for the log of the engine' }
+    elseif ($said -match '[^\x20-\x7E\n]') { $problem = 'not plain ASCII' }
     if ($problem) { $bad++; 'FAIL update decision {0}: {1}' -f $d.T, $problem } else { 'ok   update decision {0,-34} {1}' -f $d.T, $decision.Action }
 }
+# What a copy says that was started right after it was installed
+foreach ($n in @(
+        @{ T = 'updated by the older copy';   From = '2026.12.11.2'; Says = 'Win-Maint was updated from 2026.12.11.2 to 2026.12.11.3 a moment ago, before this run.'; Short = 'updated from 2026.12.11.2'; Yellow = 1 }
+        @{ T = 'first installed by the launcher'; From = '0'; Says = 'Win-Maint 2026.12.11.3 was installed a moment ago: the published version.'; Short = 'just installed'; Yellow = 0 }
+        @{ T = 'found here by the launcher';  From = '2026.12.11.3'; Says = 'This is the published version of Win-Maint (2026.12.11.3): the launcher checked it a moment ago.'; Short = 'the newest'; Yellow = 0 }
+    )) {
+    $notice = Get-UpdatedNotice -From $n.From -Installed '2026.12.11.3'
+    $said = @(foreach ($line in $notice.Lines) { $line.Text }) -join "`n"
+    $yellow = @(foreach ($line in $notice.Lines) { if ($line.Color -eq 'Yellow') { 1 } }).Count
+    $problem = ''
+    if ($said -cne $n.Says) { $problem = 'says "{0}"' -f $said }
+    elseif ($notice.Short -ne $n.Short) { $problem = 'short "{0}"' -f $notice.Short }
+    elseif ($yellow -ne $n.Yellow) { $problem = '{0} yellow line(s)' -f $yellow }
+    elseif ([bool]$notice.Note -ne [bool]$n.Yellow) { $problem = 'a note only where a version was replaced' }
+    elseif ($notice.Restart -or $notice.Action -ne 'Updated') { $problem = 'not the state of a copy that just runs' }
+    if ($problem) { $bad++; 'FAIL updated notice {0}: {1}' -f $n.T, $problem } else { 'ok   updated notice {0,-35} {1}' -f $n.T, $notice.Short }
+}
+# A new script must parse before it takes the place of the old one
+foreach ($p in @(
+        @{ T = 'a script';               Text = "param([switch]`$A)`r`nfunction Get-It { 'x' }`r`nGet-It"; Want = '' }
+        @{ T = 'an empty file';          Text = ''; Want = '' }
+        @{ T = 'a block left open';      Text = "function Get-It {`r`n 'x'"; Want = 'line 1: ' }
+        @{ T = 'a string left open';     Text = "`$a = 1`r`n`$b = 'two"; Want = 'line 2: ' }
+        @{ T = 'JSON in its place';      Text = '{"message":"Not Found"}'; Want = 'line 1: ' }
+    )) {
+    $got = Test-ScriptText $p.Text
+    $fits = if ($p.Want) { $got.StartsWith($p.Want) } else { $got -eq '' }
+    if (-not $fits) { $bad++; 'FAIL script text {0}: {1}' -f $p.T, $got } else { 'ok   script text {0,-38} {1}' -f $p.T, $(if ($got) { 'refused' } else { 'parses' }) }
+}
+# The command line the script starts itself again with: as administrator, and after an update
+$script = 'C:\Win-Maint\Win-Maint.ps1'
+$head = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1"'
 $bound = @{ WhatIf = [switch]$true; NoRestart = [switch]$true; Silent = [switch]$false; WorkFolder = 'C:\Win Maint\work'; ProfileAge = 45; IsoShareUrl = ''; NoUpdateCheck = [switch]$true; AiModel = 'a "quoted" name' }
 foreach ($r in @(
-        @{ T = 'no parameters';     B = @{}; Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -NoUpdateCheck' }
-        @{ T = 'none at all';       B = $null; Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -NoUpdateCheck' }
-        @{ T = 'switches and values'; B = $bound
-           Want = '-NoProfile -ExecutionPolicy Bypass -File "C:\Win-Maint\Win-Maint.ps1" -AiModel "a \"quoted\" name" -IsoShareUrl "" -NoRestart -ProfileAge "45" -WhatIf -WorkFolder "C:\Win Maint\work" -NoUpdateCheck' }
+        @{ T = 'no parameters';          A = @{ Bound = @{} }; Want = $head }
+        @{ T = 'none at all';            A = @{ Bound = $null }; Want = $head }
+        @{ T = 'switches and values';    A = @{ Bound = $bound }
+           Want = $head + ' -AiModel "a \"quoted\" name" -IsoShareUrl "" -NoRestart -NoUpdateCheck -ProfileAge "45" -WhatIf -WorkFolder "C:\Win Maint\work"' }
+        @{ T = 'for a new version';      A = @{ Bound = $bound; Skip = @('NoUpdateCheck', 'UpdatedFrom'); After = @('-UpdatedFrom', '"2026.12.11.2"') }
+           Want = $head + ' -AiModel "a \"quoted\" name" -IsoShareUrl "" -NoRestart -ProfileAge "45" -WhatIf -WorkFolder "C:\Win Maint\work" -UpdatedFrom "2026.12.11.2"' }
+        @{ T = 'a window that stays open'; A = @{ Bound = @{ SetAiKey = [switch]$true }; Before = @('-NoExit') }; Want = '-NoExit ' + $head + ' -SetAiKey' }
+        @{ T = 'relative paths';         A = @{ Bound = @{ IsoPath = 'images\W11.iso'; WorkFolder = '.\work' }; Location = 'D:\Tools' }; Want = $head + ' -IsoPath "D:\Tools\images\W11.iso" -WorkFolder "D:\Tools\work"' }
+        @{ T = 'relative, a drive''s root'; A = @{ Bound = @{ IsoPath = 'W11.iso'; WorkFolder = '..\work' }; Location = 'D:\' }; Want = $head + ' -IsoPath "D:\W11.iso" -WorkFolder "D:\..\work"' }
+        @{ T = 'paths that are whole';   A = @{ Bound = @{ IsoPath = '\\server\share\W11.iso'; WorkFolder = 'E:\work' }; Location = 'D:\Tools' }; Want = $head + ' -IsoPath "\\server\share\W11.iso" -WorkFolder "E:\work"' }
+        @{ T = 'a path from the root';   A = @{ Bound = @{ WorkFolder = '\work' }; Location = 'D:\Tools' }; Want = $head + ' -WorkFolder "\work"' }
+        @{ T = 'no folder known';        A = @{ Bound = @{ WorkFolder = 'work' } }; Want = $head + ' -WorkFolder "work"' }
+        @{ T = 'other values stay';      A = @{ Bound = @{ AiModel = 'models\one'; UpdateSource = 'kit' }; Location = 'D:\Tools' }; Want = $head + ' -AiModel "models\one" -UpdateSource "kit"' }
+        @{ T = 'a path that ends in \';  A = @{ Bound = @{ WorkFolder = 'C:\Work Folder\' } }; Want = $head + ' -WorkFolder "C:\Work Folder\\"' }
+        @{ T = '-Confirm:$false';        A = @{ Bound = @{ Confirm = [switch]$false; NoRestart = [switch]$true } }; Want = $head + ' -NoRestart -NoGui' }
+        @{ T = '-Confirm:$false, -NoGui'; A = @{ Bound = @{ Confirm = [switch]$false; NoGui = [switch]$true } }; Want = $head + ' -NoGui' }
+        @{ T = '-Confirm';               A = @{ Bound = @{ Confirm = [switch]$true } }; Want = $head + ' -Confirm' }
+        @{ T = '-WhatIf:$false';         A = @{ Bound = @{ WhatIf = [switch]$false } }; Want = $head }
     )) {
-    $got = Get-RelaunchArgument -Path 'C:\Win-Maint\Win-Maint.ps1' -Bound $r.B
-    if ($got -ne $r.Want) { $bad++; 'FAIL relaunch {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   relaunch {0,-34} {1}' -f $r.T, $got }
+    $arguments = $r.A
+    $got = Get-RelaunchArgument -Path $script @arguments
+    if ($got -cne $r.Want) { $bad++; 'FAIL relaunch {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   relaunch {0,-34} {1}' -f $r.T, $got }
+}
+
+# Who can change what is in a folder besides those who may (see "Folder protection")
+$modify = 0x1301BF
+$read = 0x1200A9
+$full = 0x1F01FF
+$user = 'S-1-5-21-1111-2222-3333-1001'
+foreach ($w in @(
+        @{ T = 'a folder in the root of C:';     R = @(@{ Sid = 'S-1-5-32-544'; Rights = $full; Allow = $true }, @{ Sid = 'S-1-5-18'; Rights = $full; Allow = $true }, @{ Sid = 'S-1-5-32-545'; Rights = $read; Allow = $true }, @{ Sid = 'S-1-5-11'; Rights = $modify; Allow = $true }); O = 'S-1-5-32-544'; Want = 'S-1-5-11' }
+        @{ T = 'a protected folder';             R = @(@{ Sid = 'S-1-5-32-544'; Rights = $full; Allow = $true }, @{ Sid = 'S-1-5-18'; Rights = $full; Allow = $true }, @{ Sid = 'S-1-5-32-545'; Rights = $read; Allow = $true }); O = 'S-1-5-32-544'; Want = '' }
+        @{ T = 'users may add files';            R = @(@{ Sid = 'S-1-5-32-545'; Rights = 0x4; Allow = $true }, @{ Sid = 'S-1-5-32-545'; Rights = 0x2; Allow = $true }); O = 'S-1-5-18'; Want = 'S-1-5-32-545' }
+        @{ T = 'a rule that denies';             R = @(@{ Sid = 'S-1-1-0'; Rights = $modify; Allow = $false }); O = 'S-1-5-18'; Want = '' }
+        @{ T = 'everyone, all rights';           R = @(@{ Sid = 'S-1-1-0'; Rights = 0x10000000; Allow = $true }); O = 'S-1-5-18'; Want = 'S-1-1-0' }
+        @{ T = 'everyone, generic read';         R = @(@{ Sid = 'S-1-1-0'; Rights = -2147483648; Allow = $true }); O = 'S-1-5-18'; Want = '' }
+        @{ T = 'may change the permissions';     R = @(@{ Sid = $user; Rights = ($read -bor 0x40000); Allow = $true }); O = 'S-1-5-18'; Want = $user }
+        @{ T = 'an owner who is a user';         R = @(@{ Sid = 'S-1-5-32-544'; Rights = $full; Allow = $true }); O = $user; Want = $user }
+        @{ T = 'the same one twice';             R = @(@{ Sid = $user; Rights = $modify; Allow = $true }, @{ Sid = $user; Rights = $full; Allow = $true }); O = $user; Want = $user }
+        @{ T = 'the creator owner entry';        R = @(@{ Sid = 'S-1-3-0'; Rights = 0x10000000; Allow = $true }); O = 'S-1-5-32-544'; Want = '' }
+        @{ T = 'the installer service';          R = @(@{ Sid = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'; Rights = $full; Allow = $true }); O = 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'; Want = '' }
+        @{ T = 'the built-in Administrator';     R = @(@{ Sid = 'S-1-5-21-1111-2222-3333-500'; Rights = $full; Allow = $true }); O = 'S-1-5-21-1111-2222-3333-500'; Want = '' }
+        @{ T = 'a domain''s administrators';     R = @(@{ Sid = 'S-1-5-21-1111-2222-3333-512'; Rights = $full; Allow = $true }, @{ Sid = 'S-1-5-21-1111-2222-3333-519'; Rights = $full; Allow = $true }); O = 'S-1-5-32-544'; Want = '' }
+        @{ T = 'a domain''s users';              R = @(@{ Sid = 'S-1-5-21-1111-2222-3333-513'; Rights = $modify; Allow = $true }); O = 'S-1-5-32-544'; Want = 'S-1-5-21-1111-2222-3333-513' }
+        @{ T = 'the one who runs it';            R = @(@{ Sid = $user; Rights = $full; Allow = $true }); O = $user; Extra = $user; Want = '' }
+        @{ T = 'no rules at all';                R = @(); O = ''; Want = '' }
+    )) {
+    $trusted = @($FolderTrustedSids)
+    if ($w.Extra) { $trusted += $w.Extra }
+    $got = @(Get-AccessWriter -Rules $w.R -Owner $w.O -Trusted $trusted) -join ', '
+    if ($got -ne $w.Want) { $bad++; 'FAIL folder access {0}: {1} <> {2}' -f $w.T, $got, $w.Want } else { 'ok   folder access {0,-34} {1}' -f $w.T, $(if ($got) { $got } else { 'nobody else' }) }
+}
+foreach ($f in @(
+        @{ T = 'its own folder';               Folder = 'C:\Win-Maint'; Want = 'Protect' }
+        @{ T = 'its own folder, written otherwise'; Folder = 'c:\win-maint\'; Want = 'Protect' }
+        @{ T = 'its own folder in a preview';  Folder = 'C:\Win-Maint'; Preview = $true; Want = 'Preview' }
+        @{ T = 'another folder';               Folder = 'D:\Tools\Win-Maint'; Want = 'Tell' }
+        @{ T = 'another folder in a preview';  Folder = 'D:\Tools'; Preview = $true; Want = 'Tell' }
+        @{ T = 'a folder this run made';       Folder = 'D:\Tools\work'; New = $true; Want = 'Protect' }
+        @{ T = 'made in a preview';            Folder = 'D:\Tools\work'; New = $true; Preview = $true; Want = 'Protect' }
+        @{ T = 'a folder under its own';       Folder = 'C:\Win-Maint\work'; Want = 'Tell' }
+    )) {
+    $got = Get-FolderProtectionPlan -Folder $f.Folder -Default 'C:\Win-Maint' -IsNew ([bool]$f.New) -Preview ([bool]$f.Preview)
+    if ($got -ne $f.Want) { $bad++; 'FAIL folder plan {0}: {1} <> {2}' -f $f.T, $got, $f.Want } else { 'ok   folder plan {0,-36} {1}' -f $f.T, $got }
 }
 
 "$bad failure(s) in $($cases.Count) platform cases"

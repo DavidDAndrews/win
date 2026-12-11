@@ -15,6 +15,13 @@
     replaced unless the whole kit arrived and matched. Nothing else is needed on the
     machine: no batch file, no installer.
 
+    Win-Maint runs as administrator, so its folder must not be open to others, and a folder
+    made in the root of the system drive is: it inherits the right to change files for every
+    signed-in user. C:\Win-Maint, or a folder the launcher makes, therefore gets permissions
+    of its own: full access for administrators and the system, reading for users. A folder
+    given with -Folder that was there already is left as it is, and the launcher says so if
+    others than administrators can change what is in it.
+
     Run it again to upgrade: a Win-Maint on the machine that is older than the kit is
     replaced, one that is newer is kept. The version before Win-Maint (PS-FixW11.ps1 in
     C:\SVC, with its "Maintenance" shortcut) is removed where it is found, once the new one
@@ -165,7 +172,64 @@
         }
         $have = & $versionOf $script
         $kept = $false
-        if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder -Force }
+        $made = $false
+        if (-not (Test-Path -LiteralPath $folder)) {
+            $null = New-Item -ItemType Directory -Path $folder -Force
+            $made = $true
+        }
+
+        # Who may change what is in the folder, besides the system, the administrators, the
+        # installer service and the account this runs as: the names, or nothing. Writing,
+        # deleting, changing the permissions and taking ownership count; the owner counts too.
+        $writersOf = {
+            param($path)
+            $mask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+            $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', [string]$identity.User.Value)
+            $access = Get-Acl -LiteralPath $path
+            $sids = @()
+            foreach ($rule in $access.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                if ([string]$rule.AccessControlType -eq 'Allow' -and ([int]$rule.FileSystemRights -band $mask)) { $sids += [string]$rule.IdentityReference.Value }
+            }
+            $sids += [string]$access.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            $names = @()
+            foreach ($sid in @($sids | Select-Object -Unique)) {
+                if (-not $sid -or $trusted -contains $sid -or $sid -match '^S-1-5-21-[0-9-]+-(500|512|519)$') { continue }
+                try { $names += (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value }
+                catch { $names += $sid }
+            }
+            return $names
+        }
+        # Win-Maint runs as administrator, so its folder must not be open to others. The
+        # launcher's own folder (the default one, or one it made now) gets permissions of its
+        # own, nothing inherited: administrators and the system in full, users to read and
+        # run. Any other folder is left as it is, and this says so. Not on a share and not on
+        # a volume without permissions (FAT). What cannot be set is said and stops nothing.
+        try {
+            $onDisk = $folder -notmatch '^\\\\' -and ('NTFS', 'ReFS' -contains (New-Object IO.DriveInfo([IO.Path]::GetPathRoot($folder))).DriveFormat)
+            $others = @()
+            if ($onDisk) { $others = @(& $writersOf $folder) }
+            if ($others.Count -gt 0) {
+                $own = $made -or ($folder.TrimEnd('\') -ieq (Join-Path $env:SystemDrive 'Win-Maint'))
+                if ($own) {
+                    $access = New-Object Security.AccessControl.DirectorySecurity
+                    $access.SetAccessRuleProtection($true, $false)
+                    foreach ($entry in @(@('S-1-5-32-544', 'FullControl'), @('S-1-5-18', 'FullControl'), @('S-1-5-32-545', 'ReadAndExecute'))) {
+                        $who = New-Object Security.Principal.SecurityIdentifier($entry[0])
+                        $access.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($who, $entry[1], 'ContainerInherit, ObjectInherit', 'None', 'Allow')))
+                    }
+                    $access.SetOwner((New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')))
+                    Set-Acl -LiteralPath $folder -AclObject $access
+                    $others = @(& $writersOf $folder)
+                    if ($others.Count -eq 0) { & $say ('{0} has permissions of its own now: full access for administrators and the system, reading for users.' -f $folder) }
+                }
+                if ($others.Count -gt 0) {
+                    $rest = 'The launcher gives permissions of its own only to {0} and to a folder it makes itself; this one is left as it is.' -f (Join-Path $env:SystemDrive 'Win-Maint')
+                    if ($own) { $rest = 'Its permissions could not be set to keep them out.' }
+                    & $say ('{0} can be changed by others than administrators ({1}). Win-Maint runs as administrator, so whoever can change its script can run anything as administrator. {2}' -f $folder, ($others -join ', '), $rest) Yellow
+                }
+            }
+        }
+        catch { & $say ('The permissions of {0} were not checked: {1}' -f $folder, $_.Exception.Message) Yellow }
 
         # One address after the other, until one gives the whole kit. Everything that is
         # missing or different is downloaded next to its place and checked; only when all of
@@ -179,7 +243,7 @@
                 $files = @($candidate.files)
                 if ($files.Count -eq 0) { throw 'the kit list names no files' }
                 foreach ($file in $files) {
-                    if ([string]$file.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or [string]$file.sha256 -notmatch '^[0-9A-Fa-f]{64}$') {
+                    if ([string]$file.name -notmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z' -or [string]$file.sha256 -notmatch '\A[0-9A-Fa-f]{64}\z') {
                         throw ('the kit list has an entry this launcher does not accept: {0}' -f $file.name)
                     }
                 }
@@ -341,6 +405,20 @@
     if (@($passOn | Where-Object { [string]$_ -ieq '-WhatIf' }).Count -eq 0) {
         & $say 'Starting Win-Maint. A run repairs Windows, cleans up, installs updates and then' Yellow
         & $say 'restarts this machine. It counts down first; -WhatIf only shows what it would do.' Yellow
+    }
+    # Win-Maint looks for a newer version when it starts. A moment after this launcher put the
+    # published one in place there is nothing to find, so it is told what happened instead:
+    # the version that was replaced, 0 for a first installation, or its own version when it
+    # was here already and matched the kit. Only a Win-Maint that knows the option is told.
+    $now = & $versionOf $script
+    $known = $false
+    try { $known = [IO.File]::ReadAllText($script) -match '\]\$UpdatedFrom\b' } catch { $known = $false }
+    $given = @($passOn | Where-Object { [string]$_ -ieq '-UpdatedFrom' -or [string]$_ -ieq '-NoUpdateCheck' }).Count -gt 0
+    if ($known -and -not $given -and -not $kept -and $now -and $now -eq [string]$list.version) {
+        $before = $now
+        if ($replaced -gt 0) { $before = $(if ($have -and $have -ne $now) { $have } else { '0' }) }
+        $passOn += '-UpdatedFrom'
+        $passOn += $before
     }
     & $powershell -NoProfile -ExecutionPolicy Bypass -File $script @passOn
 } @args

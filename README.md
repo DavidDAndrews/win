@@ -29,6 +29,11 @@ desktop and starts it. Win-Maint stays on the machine: the shortcut starts it ag
 administrator, without the web. There is no batch file any more; the shortcut starts Windows
 PowerShell with the script, and the script asks for admin rights itself when it has none.
 
+`C:\Win-Maint` gets permissions of its own: administrators and the system have full access,
+everyone else may read. A folder made in the root of the system drive otherwise lets every
+signed-in user change what is in it, and whoever can change a script that runs as administrator
+can do anything as administrator (see "Who can change the folder" below).
+
 Run the line again to **upgrade**: a Win-Maint that is older than the published one is replaced,
 a newer one is kept, and nothing is replaced unless the whole download arrived and matched. The
 version before Win-Maint (`PS-FixW11.ps1` in `C:\SVC`, with its **Maintenance** shortcut) is
@@ -69,6 +74,7 @@ powershell -ExecutionPolicy Bypass -File C:\Win-Maint\Win-Maint.ps1
 .\Win-Maint.ps1 -NoGui -NoRestart      # console, no restart at the end
 .\Win-Maint.ps1 -SetAiKey              # store an AI provider's API key for the report (see below)
 .\Win-Maint.ps1 -NoUpdateCheck         # don't ask GitHub for a newer version first (see below)
+.\Win-Maint.ps1 -AutoUpdate            # install a newer version without asking, then run it
 Get-Help .\Win-Maint.ps1 -Full         # every option
 ```
 
@@ -79,30 +85,44 @@ Framework 5.1 first (the launcher and PowerShell itself say so if it is missing)
 ### The check for a newer version
 
 Before anything else, Win-Maint asks its home on GitHub whether a newer version is published:
-one small request for the kit list at `daviddandrews.github.io/win` and, if that does not answer,
-at `raw.githubusercontent.com/DavidDAndrews/win`. The request carries Win-Maint's version and
-nothing about the machine.
+one small request for the kit list at `daviddandrews.github.io/win` and one at
+`raw.githubusercontent.com/DavidDAndrews/win`, both at the same time. The requests carry
+Win-Maint's version and nothing about the machine.
 
 - **This is the newest version**: one line says so, and the run starts.
-- **A newer version is published**: Win-Maint says which one and asks whether to install it now.
-  In the window that is a dialog with **Update now** and **Not now**; in the console it is a
-  question answered with `Y` or `N`. **Update now** downloads the new script, checks it against
-  the SHA256 in the kit list, puts it in place of the installed one and starts it with the same
-  options. Nothing is replaced unless the whole download arrived and matched. **Not now**, or no
-  answer within 60 seconds, runs the installed version.
+- **A newer version is published**: Win-Maint says which one, lists what is new in it and asks
+  whether to install it now. In the window that is a dialog with **Update now**, **Not now** and
+  **Skip this version**; in the console it is a question answered with `Y`, `N` or `S`.
+  - **Update now** downloads the new script, checks it against the SHA256 in the kit list, puts
+    it in place of the installed one and starts it with the same options. Nothing is replaced
+    unless the whole download arrived and matched. The script it replaces is kept beside it
+    (`Win-Maint.ps1.old`) until the new one has started; a new version that does not start is
+    taken away again, and the run goes on with the one that was installed.
+  - **Not now**, or no answer within 60 seconds, runs the installed version.
+  - **Skip this version** does the same and does not offer that version again on this machine;
+    the next one is offered as usual.
 - **GitHub cannot be reached** (no internet connection, a firewall, a proxy that says no):
-  Win-Maint says that its repository on GitHub cannot be reached, with the reason, and goes on
-  with the installed version. It waits six seconds for each of the two addresses at most.
+  Win-Maint says that its repository on GitHub cannot be reached, with the reason for each
+  address, and goes on with the installed version. It waits six seconds at most.
+
+**The kit list is signed.** The script holds the public half of Win-Maint's signing key and
+takes a kit list only when its signature fits; the list names each file's size and SHA256. So a
+web address that answers in GitHub's place, or a changed copy of the repository, cannot hand a
+machine another script: a list that is unsigned or signed with another key is not used, the run
+says so and goes on with the installed version.
 
 Nobody is asked where nobody is there to answer. A scheduled task, a remote PowerShell session
 and a run with `-NoCountdown` say that a newer version is published and run the installed one,
-and so does a preview at the console (`-WhatIf`), which changes nothing. What the check found is
-in the run's log, and a newer version or an unreachable GitHub is also under **Notes from the
-run** in the report, so it is seen afterwards.
+and so does a preview at the console (`-WhatIf`), which changes nothing. `-AutoUpdate` is for
+those runs: it installs a newer version without a question (a version that was skipped too) and
+goes on with it. What the check found is in the run's log, and a newer version or an unreachable
+GitHub is also under **Notes from the run** in the report, so it is seen afterwards.
 
 `-NoUpdateCheck` leaves the check out. `-UpdateSource <address>` asks another address in place
-of GitHub: a folder on a web server that holds `Win-Maint.kit.json` and `Win-Maint.ps1`, over
-`https`, or over `http` on the machine itself (several addresses are separated by `|`).
+of GitHub: a folder on a web server that holds a signed `Win-Maint.kit.json` and `Win-Maint.ps1`,
+over `https`, or over `http` on the machine itself (several addresses are separated by `|`). A
+copy of the script under another name than `Win-Maint.ps1` is told about a newer version and is
+not replaced. A Win-Maint that the launcher has just installed or checked does not ask again.
 
 ## The window
 
@@ -118,9 +138,10 @@ of GitHub: a folder on a web server that holds `Win-Maint.kit.json` and `Win-Mai
   goes on with it from where it stopped; changing an option pauses it too. **Start now** starts
   at once.
 - **Preview only** runs everything as `-WhatIf`: it lists what would happen and changes nothing.
-- When a **newer version** is published, a dialog asks before the window opens (see "The check
-  for a newer version" above). The line under the title says what the check found: the newest,
-  a newer version is published, or not checked.
+- When a **newer version** is published, a dialog asks before the window opens: what is new,
+  and **Update now**, **Not now** or **Skip this version** (see "The check for a newer version"
+  above). The line under the title says what the check found: the newest, a newer version is
+  published, updated a moment ago, or not checked.
 - **Stop** ends the run and whatever it started (DISM, SFC, Disk Cleanup), after a question.
 - A finished run **restarts the machine after 30 seconds**. "Cancel restart" stops that.
 - **Open the report when done** shows the run's report in the browser when the run ends. If the
@@ -372,6 +393,21 @@ Everything is under the work folder, `C:\Win-Maint` unless `-WorkFolder` says ot
   source policy on WSUS machines, stopped update services). If a run is cut off, the next run, or
   the window after Stop, puts those back.
 
+Outside the work folder, in `%ProgramData%\Win-Maint` (administrators and the system only):
+`ai.json`, when an API key is stored, and `update.json`, when a version was skipped at the
+question about a newer one.
+
+### Who can change the folder
+
+Win-Maint runs as administrator, so its script and the repair images in its work folder must
+not be open to others. `C:\Win-Maint` and a work folder that a run makes itself get permissions
+of their own, nothing inherited: full access for administrators and the system, reading for
+users. The launcher does this when it installs, and a run does it for a `C:\Win-Maint` that an
+earlier version left open (a preview only says so). Any other folder is left as it is: when
+others than administrators can change the folder the script is in, or the work folder, the run
+says who, in its log and under **Notes from the run** in the report. A folder on a share or on
+a FAT volume has no permissions to set and is not looked at.
+
 ## Development
 
 The sources are in `src/`: the script is one file, ASCII with CRLF line endings, written for
@@ -383,6 +419,11 @@ edited:
 ```bash
 pwsh -NoProfile -File tools/Build-Kit.ps1
 ```
+
+`Build-Kit.ps1` signs the kit list with the private half of Win-Maint's signing key, which is
+not in this repository (`-KeyFile`, or the `WINMAINT_KIT_KEY` variable), checks the signature
+with the public half in the script, and takes what is new in the version from `src/News.txt`.
+Without the key it writes nothing.
 
 `CLAUDE.md` has the design notes. Checks that run anywhere PowerShell runs:
 
@@ -398,7 +439,15 @@ pwsh -NoProfile -File tests/Test-Platform.ps1
 pwsh -NoProfile -File tests/Test-Report.ps1 -OutFile sample-report.html
 ```
 
-The last one also writes a sample report from made-up data, to look at in a browser.
+```bash
+pwsh -NoProfile -File tests/Test-Update.ps1
+```
+
+The third one also writes a sample report from made-up data, to look at in a browser. The last
+one serves stand-in kits from the machine itself (`tests/Start-KitServer.ps1`) and installs them
+into a folder of its own: signed, unsigned and changed kit lists, addresses that hang, and the
+putting back of a script. `tests/New-TestKit.ps1` makes a stand-in kit, signed with a key of its
+own, for trying the update on a Windows test machine.
 
 `tests/Save-ReportShots.py` and `tests/Test-ReportPage.py` open a report in a headless browser
 (Python Playwright): pictures of every section, and the tabs, sorting, grouping, filters, the

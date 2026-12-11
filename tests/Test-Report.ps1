@@ -8,6 +8,8 @@
     script itself never runs. It renders a page from made-up data, reads it back as XML and
     checks that every field and column carries its description.
     Exit code: the number of failures.
+.PARAMETER ScriptPath
+    The script whose report functions are tested; src/Win-Maint.ps1 unless given.
 .PARAMETER OutFile
     Also write the sample page here, to look at in a browser.
 .EXAMPLE
@@ -31,7 +33,7 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-DeviceProblemText', 'ConvertTo-GuideTextHtml', 'ConvertTo-GuideSectionHtml', 'ConvertTo-ReportGoAttr', 'Get-ReportPartId',
     'Get-AiProvider', 'Test-AiEndpoint', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
     'ConvertTo-AiPlainText', 'ConvertFrom-AiAnswer', 'Get-AiCacheKey', 'Get-AiGroupKey', 'ConvertTo-AiGuide', 'Get-AiModelRequest', 'ConvertFrom-AiModelList',
-    'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText'
+    'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText'
 $source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $source[$f.Name] = $f.Extent.Text }
@@ -896,6 +898,24 @@ if ($doc3) {
     Test-That 'no key: the event without a guide has the general one, with its own names in the commands' ($doc3.SelectSingleNode('//div[@id="evlist"]/details[@data-s="Contoso Agent"]').InnerText -match "no description of its own" -and $doc3.SelectSingleNode('//div[@id="evlist"]/details[@data-s="Contoso Agent"]').InnerText -match "ProviderName = 'Contoso Agent'; Id = 5001")
     Test-That 'no key: the first assistant is not preset' ($html3 -match ',ai:"",scrub:')
 }
+
+# --- The options a run was given, as the report shows them: what the person gave, without
+# the switches the script passes to itself, and without a link or an address
+$given = @{
+    WhatIf = [switch]$true; Silent = [switch]$false; NoRestart = [switch]$true; NoCountdown = [switch]$true; ProfileAge = 45
+    IsoShareUrl = 'https://contoso.sharepoint.example/:f:/s/abc'; AiEndpoint = 'https://gateway.example/v1'; UpdateSource = 'https://kit.example/win'
+    UiEvents = [switch]$true; UiRestart = [switch]$true; UiUpdateNote = 'A newer version of Win-Maint is published: 2026.12.12.1.'; UpdatedFrom = '2026.12.11.2'
+    NoUpdateCheck = [switch]$true; AutoUpdate = [switch]$true
+}
+Test-Equal 'options of a console run' '-AiEndpoint (an address) -AutoUpdate -IsoShareUrl (a share link) -NoCountdown -NoRestart -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $false) -join ' ')
+Test-Equal 'options of the window''s engine' '-AiEndpoint (an address) -AutoUpdate -IsoShareUrl (a share link) -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $true) -join ' ')
+$optionText = @(Get-ReportOptionText -Bound $given -Engine $true) -join ' '
+foreach ($word in 'UiEvents', 'UiRestart', 'UiUpdateNote', 'UpdatedFrom', 'A newer version', 'sharepoint', 'gateway.example', 'kit.example', '2026.12.11.2') {
+    Test-That ('the options do not show: {0}' -f $word) (-not $optionText.Contains($word))
+}
+Test-Equal 'an empty share link is shown as given' "-IsoShareUrl ''" (@(Get-ReportOptionText -Bound @{ IsoShareUrl = '' } -Engine $false) -join ' ')
+Test-Equal 'no options' '' (@(Get-ReportOptionText -Bound @{} -Engine $false) -join ' ')
+Test-Equal 'no options at all' '' (@(Get-ReportOptionText -Bound $null -Engine $true) -join ' ')
 
 if ($OutFile) {
     [IO.File]::WriteAllText($OutFile, $html, (New-Object Text.UTF8Encoding($true)))

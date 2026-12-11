@@ -2,7 +2,9 @@
 .SYNOPSIS
     Static checks for Win-Maint.ps1: parse errors, calls to commands that exist nowhere, and
     PSScriptAnalyzer (if installed). Also fails on non-ASCII characters and on LF-only lines,
-    because Windows PowerShell 5.1 reads the file as ANSI.
+    because Windows PowerShell 5.1 reads the file as ANSI, and on help that Get-Help would
+    not show: no help at all (a comment line directly above the help block, such as
+    "#Requires", hides the whole of it) or a parameter without its description.
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-Syntax.ps1
 #>
@@ -24,8 +26,23 @@ $defined = $funcs | ForEach-Object { $_.Name }
 $calls = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
 $unknown = $calls | Where-Object { $_ -notin $defined -and -not (Get-Command $_ -ErrorAction SilentlyContinue) }
 "not resolvable here (Windows-only cmdlets expected): " + ($unknown -join ', ')
+# The help, read the way Get-Help reads it. Where a script describes its parameters with
+# .PARAMETER, every parameter needs one; the hidden ones too, because Get-Help lists them.
+$help = $ast.GetHelpContent()
+$helpProblems = @()
+if (-not $help -or -not ([string]$help.Synopsis).Trim()) {
+    $helpProblems += 'Get-Help shows no help for this file. Is a comment line directly above the help block?'
+}
+elseif ($ast.ParamBlock -and $help.Parameters.Count -gt 0) {
+    foreach ($parameter in $ast.ParamBlock.Parameters) {
+        $name = $parameter.Name.VariablePath.UserPath
+        if (-not $help.Parameters.ContainsKey($name.ToUpperInvariant())) { $helpProblems += "-$name has no .PARAMETER description" }
+    }
+}
+"help problems: $($helpProblems.Count)"
+$helpProblems | ForEach-Object { '  ' + $_ }
 if (Get-Module -ListAvailable PSScriptAnalyzer) {
     Invoke-ScriptAnalyzer -Path $Path -Severity Warning, Error | Group-Object RuleName | ForEach-Object { '{0,3} {1}' -f $_.Count, $_.Name }
     Invoke-ScriptAnalyzer -Path $Path -Severity Warning, Error | Where-Object { $_.RuleName -notin 'PSAvoidUsingWriteHost','PSUseShouldProcessForStateChangingFunctions','PSUseSingularNouns','PSAvoidUsingEmptyCatchBlock','PSUseBOMForUnicodeEncodedFile' } | ForEach-Object { '{0}:{1} {2}' -f $_.Line, $_.RuleName, $_.Message } | Select-Object -First 30
 }
-exit ([int]($errors.Count -gt 0 -or $nonAscii -gt 0 -or $bareLf -gt 0))
+exit ([int]($errors.Count -gt 0 -or $nonAscii -gt 0 -or $bareLf -gt 0 -or $helpProblems.Count -gt 0))

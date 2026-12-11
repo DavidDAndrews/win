@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+
 <#
 .SYNOPSIS
     Win-Maint: maintenance for any Windows machine, workstation or server. Component store
@@ -11,13 +12,22 @@
     console. It needs admin rights and re-launches itself elevated if it doesn't have them.
 
     Before anything else it asks its home on GitHub (daviddandrews.github.io/win) whether it
-    is the newest version. If a newer one is published it says so and asks whether to install
-    it: the answer yes downloads the new script, checks it against the SHA256 in the kit
-    list, puts it in place of this one and starts it with the same options. Without an answer
-    in 60 seconds the installed version runs. Nobody is asked in an unattended run (a
-    scheduled task, a remote session, -NoCountdown) or in a preview at the console: those say
-    that a newer version is published and run the installed one. If GitHub cannot be reached,
-    it says so and goes on with the installed version. -NoUpdateCheck leaves the check out.
+    is the newest version. If a newer one is published it says so, with what is new in it, and
+    asks whether to install it: the answer yes downloads the new script, checks it against
+    the kit list (which must carry the signature of Win-Maint's own key, and names the
+    script's SHA256), puts it in place of this one and starts it with the same options. If
+    the new version does not start, the old one is put back and runs. "Skip this version"
+    runs the installed one and does not offer that version again. Without an answer in 60
+    seconds the installed version runs. Nobody is asked in an unattended run (a scheduled
+    task, a remote session, -NoCountdown) or in a preview at the console: those say that a
+    newer version is published and run the installed one, unless -AutoUpdate is given, which
+    installs it without a question. If GitHub cannot be reached, it says so and goes on with
+    the installed version. -NoUpdateCheck leaves the check out.
+
+    Win-Maint runs as administrator, so its folder must not be open to others. A run gives
+    its own folder (C:\Win-Maint, and a work folder it makes) permissions of its own: full
+    access for administrators and the system, reading for users. About any other folder that
+    others than administrators can change it says so and leaves it as it is.
 
     The platform is worked out at start-up: Windows 7 to 11, Windows Server 2008 R2 to 2025,
     LTSC, IoT, Server Core and Azure Stack HCI, on x64, x86 and ARM64. Each step adapts to what
@@ -215,10 +225,37 @@
 .PARAMETER NoUpdateCheck
     Don't ask GitHub, when the script starts, whether a newer version is published.
 
+.PARAMETER AutoUpdate
+    Install a newer published version when the script starts, without asking, and go on with
+    it: also in a run nobody watches (a scheduled task, a remote session, -NoCountdown), and
+    also a version that was skipped at the question. Not in a preview, which changes nothing.
+
 .PARAMETER UpdateSource
     Look for the published version at this address instead of the script's home on GitHub:
     the folder that holds Win-Maint.kit.json and Win-Maint.ps1. It must be https, or http on
-    this machine itself. Several addresses, tried in turn, are separated by |.
+    this machine itself. Several addresses, asked at the same time, are separated by |. The
+    kit list there must carry the signature of Win-Maint's own key, as the published one does.
+
+.PARAMETER SkipShadowCopies
+    The earlier name for what is the default now: the VSS shadow copies are kept. Still
+    accepted, so that old command lines work. See -DeleteShadowCopies.
+
+.PARAMETER UpdatedFrom
+    Not for the command line. The script and its launcher give it to a copy they start right
+    after installing it: the version that was replaced. That copy does not look for a newer
+    version again.
+
+.PARAMETER UiEvents
+    Not for the command line. The window starts a second, hidden copy of the script as its
+    engine with it; that copy writes its progress as lines the window reads.
+
+.PARAMETER UiRestart
+    Not for the command line. The window tells its engine with it that a restart follows the
+    run, so that the report can say so. The engine itself never restarts the machine.
+
+.PARAMETER UiUpdateNote
+    Not for the command line. The window hands its engine what the check for a newer version
+    found, for the log and the report.
 
 .EXAMPLE
     .\Win-Maint.ps1
@@ -282,7 +319,13 @@ param(
     [switch]$Silent,
     [switch]$NoGui,
     [switch]$NoUpdateCheck,
+    [switch]$AutoUpdate,
     [string]$UpdateSource = '',
+    # Internal: the version that installed this one a moment ago and started it in its place
+    # (see "Update check"). This copy does not look for a newer version again, and it tells
+    # the copy that started it that it runs. Keep the parameter: an installed copy starts
+    # every later version with it.
+    [Parameter(DontShow = $true)][ValidatePattern('^[0-9.]{0,40}$')][string]$UpdatedFrom = '',
     # Internal: set by the window when it runs this script as its engine (see "Window" below)
     [Parameter(DontShow = $true)][switch]$UiEvents,
     # Internal: the window will restart the machine after this run (the engine itself never does)
@@ -303,22 +346,59 @@ if ($env:OS -ne 'Windows_NT') {
 # The parameters as given, for the elevated relaunch and for the window's engine
 $BoundParameters = $PSBoundParameters
 
+function ConvertTo-ArgumentText {
+    # One command-line argument, quoted the way Windows programs take it apart again. Pure.
+    param([string]$Value)
+    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+function Get-RelaunchArgument {
+    # The command line that starts the script at -Path again with the parameters this run
+    # was given (-Bound, the bound parameters): for the copy that asks for administrator
+    # rights, and for a newly installed version (see "Update check"). -Before are words for
+    # powershell.exe itself and -After words for the script that come last, both as they are
+    # to stand; -Skip names parameters that are not passed on. A path that was given relative
+    # to the folder the person is in (-Location) is written out in full, because the new copy
+    # starts in another folder. A switch that was given as false is left out. Only
+    # -Confirm:$false has a meaning of its own (the console and not the window: see
+    # Test-GuiAvailable), and "powershell.exe -File" takes no ":$false", so it becomes -NoGui.
+    # Pure.
+    param([string]$Path, $Bound, [string]$Location = '', [string[]]$Before = @(), [string[]]$After = @(), [string[]]$Skip = @())
+    $words = New-Object System.Collections.Generic.List[string]
+    foreach ($word in @($Before)) { if ($word) { $words.Add($word) } }
+    foreach ($word in '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') { $words.Add($word) }
+    $words.Add((ConvertTo-ArgumentText $Path))
+    $console = $false
+    if ($Bound) {
+        foreach ($name in @($Bound.Keys | Sort-Object)) {
+            if ($name -in $Skip) { continue }
+            $given = $Bound[$name]
+            if ($given -is [System.Management.Automation.SwitchParameter]) {
+                if ($given.IsPresent) { $words.Add('-' + $name) }
+                elseif ($name -eq 'Confirm') { $console = $true }
+                continue
+            }
+            $text = [string]$given
+            if ($Location -and $name -in 'IsoPath', 'WorkFolder' -and $text -and $text -notmatch '^([A-Za-z]:|[\\/])') {
+                $text = $Location.TrimEnd('\') + '\' + ($text -replace '^\.[\\/]', '')
+            }
+            $words.Add('-' + $name)
+            $words.Add((ConvertTo-ArgumentText $text))
+        }
+        if ($console -and -not ($Bound.ContainsKey('NoGui') -and $Bound['NoGui'])) { $words.Add('-NoGui') }
+    }
+    foreach ($word in @($After)) { if ($word) { $words.Add($word) } }
+    return ($words.ToArray() -join ' ')
+}
+
 $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host 'Restarting the script as administrator...' -ForegroundColor Yellow
-    $relaunch = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $PSCommandPath))
     # The new window of -SetAiKey and -ForgetAiKey stays open, so that its answer can be read
-    if ($SetAiKey -or $ForgetAiKey) { $relaunch = @('-NoExit') + $relaunch }
-    foreach ($bound in $BoundParameters.GetEnumerator()) {
-        if ($bound.Value -is [System.Management.Automation.SwitchParameter]) {
-            if ($bound.Value.IsPresent) { $relaunch += ('-{0}' -f $bound.Key) }
-        }
-        else {
-            $relaunch += ('-{0}' -f $bound.Key)
-            $relaunch += ('"{0}"' -f $bound.Value)
-        }
-    }
-    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList ($relaunch -join ' ') -Verb RunAs
+    $stay = if ($SetAiKey -or $ForgetAiKey) { @('-NoExit') } else { @() }
+    $relaunch = Get-RelaunchArgument -Path $PSCommandPath -Bound $BoundParameters -Location (Get-Location -PSProvider FileSystem).ProviderPath -Before $stay
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList $relaunch -Verb RunAs
     exit
 }
 #endregion
@@ -345,7 +425,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.11.2'
+$ScriptVersion = '2026.12.11.3'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -453,13 +533,42 @@ $CleanMgrHandlers = @(
 
 # The published kit. When the script starts it asks there whether it is the newest version
 # (see "Update check"): the kit list names the version and the files with their SHA256. The
-# first address that answers with a list is the one used.
+# first address that answers with a signed list is the one used.
 $UpdateSources = @('https://daviddandrews.github.io/win', 'https://raw.githubusercontent.com/DavidDAndrews/win/main')
 $UpdateListName = 'Win-Maint.kit.json'
 $UpdateScriptName = 'Win-Maint.ps1'
-$UpdateCheckSeconds = 6      # the longest wait for one address to give the kit list
+$UpdateCheckSeconds = 6      # the longest wait for the kit list; all addresses are asked at the same time
 $UpdateFileSeconds = 120     # the longest wait for a file of the kit
 $UpdateAskSeconds = 60       # how long the question "install it?" waits; then the installed version runs
+$UpdateNotesMax = 6          # how many lines of "what is new" are taken from a kit list
+$UpdateNoteLength = 160      # and how long one of them may be
+# The public halves of the keys a kit list must be signed with (RSA, PKCS#1 v1.5, SHA256, over
+# the text of Get-KitSigningText). tools/Build-Kit.ps1 signs with the private half, which is
+# not in the repository. A list that is not signed with one of these is not used: nothing is
+# installed from it and no version is read from it. To change the key, release a version that
+# names the new key beside the old one, signed with the old one; later versions can drop it.
+$UpdateKeys = @(
+    ('<RSAKeyValue><Modulus>' +
+        'ib2tc0+YlngWVdQOW/S4JQIcSXF2N4ZO9plOqOV0KvHQLnZeQ6I/jn2kN4O+l41Pq7DDrSMRoMW1U4dP5REqVAbK' +
+        '532zZT35bcbXDLVyzfq679GcMdMtWL38iXTLYN+vtf2lKZlmtn8we1bN5MF+cGdsFHjxf10hwsuOx/gg038ih41E' +
+        '1vmlZzpgrVKq+l4s//CK42qSL0UJ1pUF8Jx4NMzAHYEh54YAdpbb5DOgiZFLdELkhrTOemx/gFmCyfsszGKdRlp/' +
+        'CxP30vPVh0oycnELCS0xYbBn51KlUPVKXo25kh8EFvCSUYnQVuRrr1+Pqwwr2t9BFNoVtsktxLyF25VVkfTQcvNs' +
+        '0E5mDxXPTTczWCy+93uYKUPplvxlX1lxf4uNdKnlVeWEAH8xHNZuVZBfCCgwFHl6Ei+ZLBQBJEYMknsQ7XFTXMjf' +
+        '7+56dw25RsG2PMw0lpYdXwqTFv2oR5KIcW4k5o++QOnZDZeYsA02RJlBUYk4/7Y+qi+zVf1t' +
+        '</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>')
+)
+# What is kept for the check on this machine: the version that was skipped at the question
+$UpdateSettingsFile = Join-Path (Join-Path $env:ProgramData 'Win-Maint') 'update.json'
+# The name of the event by which a newly installed copy tells the one that started it that it
+# runs (in this environment variable), and what the copy it replaced is called meanwhile
+$UpdateSignalVariable = 'WINMAINT_UPDATE_SIGNAL'
+$UpdateAsideSuffix = '.old'
+
+# Who may change the files of Win-Maint's folder without that being a risk: the system, the
+# administrators, the installer service, and the "creator owner" entry, which gives nothing
+# to anyone who cannot create a file there already. Everyone else who may write there could
+# change a script that runs as administrator (see Invoke-FolderProtection).
+$FolderTrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 
 # Folders removed outright
 $LeftoverFolders = @(
@@ -10239,16 +10348,7 @@ function Save-AiSetting {
     # Storing a key is what was asked for, also beside -WhatIf
     $WhatIfPreference = $false
     $path = Get-AiSettingsPath
-    $folder = Split-Path $path -Parent
-    if (-not (Test-Path -LiteralPath $folder)) { $null = New-Item -ItemType Directory -Path $folder -Force }
-    $access = New-Object Security.AccessControl.DirectorySecurity
-    $access.SetAccessRuleProtection($true, $false)
-    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
-        $who = New-Object Security.Principal.SecurityIdentifier($sid)
-        $rule = New-Object Security.AccessControl.FileSystemAccessRule($who, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
-        $access.AddAccessRule($rule)
-    }
-    [IO.Directory]::SetAccessControl($folder, $access)
+    Initialize-SettingsFolder (Split-Path $path -Parent)
     $stored = [ordered]@{
         Provider = [string]$Settings.Provider; Events = [string]$Settings.Events
         Secrets = $Settings.Secrets; Models = $Settings.Models; Endpoints = $Settings.Endpoints
@@ -10706,6 +10806,32 @@ function Invoke-AiKeyRemoval {
     Write-Host ('The stored key for {0} is deleted.' -f $definition.Label) -ForegroundColor Green
 }
 
+function Get-ReportOptionText {
+    # The options a run was given, as the report shows them: one text for each. Left out are
+    # the switches the script passes to itself (the window to its engine, an installed copy
+    # to the version it starts in its place); for the engine (-Engine) that includes
+    # -NoCountdown and -NoRestart, which the window adds. The share link and the addresses
+    # are named, not shown: a report gets passed around. Pure.
+    param($Bound, [bool]$Engine)
+    $plumbing = @('UiEvents', 'UiRestart', 'UiUpdateNote', 'UpdatedFrom')
+    if ($Engine) { $plumbing += 'NoCountdown', 'NoRestart' }
+    $options = New-Object System.Collections.Generic.List[string]
+    if (-not $Bound) { return $options.ToArray() }
+    foreach ($name in @($Bound.Keys | Sort-Object)) {
+        if ($name -in $plumbing) { continue }
+        $given = $Bound[$name]
+        $text = '-' + $name
+        if ($given -is [System.Management.Automation.SwitchParameter]) {
+            if (-not $given.IsPresent) { continue }
+        }
+        elseif ($name -eq 'IsoShareUrl') { $text += $(if ($given) { ' (a share link)' } else { " ''" }) }
+        elseif ($name -in 'AiEndpoint', 'UpdateSource') { $text += ' (an address)' }
+        else { $text += ' ' + [string]$given }
+        $options.Add($text)
+    }
+    return $options.ToArray()
+}
+
 function Get-ReportSystemText {
     # The machine's Windows in one line: name, release, build and architecture. Pure.
     param($Platform)
@@ -10850,22 +10976,8 @@ function Write-RunReport {
         if ($ReportData.Events) { $groups = @($ReportData.Events.Groups) }
         $problems = @(Get-ReportProblem -Steps $StepResults.ToArray() -Raised $ReportProblems.ToArray() -Findings $findings -EventGroups $groups -Guides $ReportGuides -Now (Get-Date))
 
-        # The options as given, without the switches the window adds for its own use and
-        # without the share link, which is not for a report that gets passed around
-        $plumbing = @('UiEvents', 'UiRestart')
-        if ($UiEvents) { $plumbing += 'NoCountdown', 'NoRestart' }
-        $options = New-Object System.Collections.Generic.List[string]
-        foreach ($bound in $BoundParameters.GetEnumerator()) {
-            if ($bound.Key -in $plumbing) { continue }
-            $text = '-' + $bound.Key
-            if ($bound.Value -is [System.Management.Automation.SwitchParameter]) {
-                if (-not $bound.Value.IsPresent) { continue }
-            }
-            elseif ($bound.Key -eq 'IsoShareUrl') { $text += $(if ($bound.Value) { ' (a share link)' } else { " ''" }) }
-            elseif ($bound.Key -eq 'AiEndpoint') { $text += ' (an address)' }
-            else { $text += ' ' + [string]$bound.Value }
-            $options.Add($text)
-        }
+        # The options as given (see Get-ReportOptionText)
+        $options = @(Get-ReportOptionText -Bound $BoundParameters -Engine ([bool]$UiEvents))
 
         $system = Get-ReportSystemText $Platform
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -10994,25 +11106,41 @@ function Unregister-ReportOpen {
 # 2026-12-11). A newer one is offered: the answer Yes installs it in place of this one and
 # starts it. Without a connection the run says so and goes on with what is installed.
 
+function ConvertTo-KitNote {
+    # One line of "what is new" from a kit list as plain text: ASCII, on one line, not
+    # longer than -Length. The text comes from the network and is shown to a person. Pure.
+    param([string]$Text, [int]$Length = 160)
+    $plain = ($Text -replace '[^\x20-\x7E]', ' ' -replace '\s+', ' ').Trim()
+    if ($plain.Length -gt $Length) { $plain = $plain.Substring(0, $Length - 3).TrimEnd() + '...' }
+    return $plain
+}
+
 function ConvertFrom-KitList {
-    # What a kit list (Win-Maint.kit.json) says: Version and Files (Name, Size, Sha256), or
-    # Problem when it is not a list this script takes. Pure.
+    # What a kit list (Win-Maint.kit.json) says: Version, Files (Name, Size, Sha256), Notes
+    # (what is new, as plain lines) and Signature, or Problem when it is not a list this
+    # script takes. Whether the signature is the right one is for Test-KitSignature to say.
+    # Pure.
     param([string]$Text)
-    $kit = @{ Version = ''; Files = @(); Problem = '' }
+    $kit = @{ Version = ''; Files = @(); Notes = @(); Signature = ''; Problem = '' }
     $data = $null
     try { $data = ConvertFrom-Json -InputObject $Text -ErrorAction Stop }
     catch { $data = $null }
     if (-not $data) { $kit.Problem = 'the answer is not a kit list'; return $kit }
+    # A version as it is written and nothing around it: the text goes into what is said
+    $version = [string]$data.version
     $parsed = $null
-    if (-not [version]::TryParse([string]$data.version, [ref]$parsed)) { $kit.Problem = 'the kit list names no version'; return $kit }
+    if ($version -notmatch '\A[0-9]{1,9}(\.[0-9]{1,9}){1,3}\z' -or -not [version]::TryParse($version, [ref]$parsed)) {
+        $kit.Problem = 'the kit list names no version'
+        return $kit
+    }
     $files = New-Object System.Collections.Generic.List[object]
     $hasScript = $false
     foreach ($file in @($data.files)) {
         if (-not $file) { continue }
         $name = [string]$file.name
         $hash = [string]$file.sha256
-        if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$' -or $hash -notmatch '^[0-9A-Fa-f]{64}$') {
-            $kit.Problem = ('the kit list has an entry this script does not take: {0}' -f $name)
+        if ($name -notmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z' -or $hash -notmatch '\A[0-9A-Fa-f]{64}\z') {
+            $kit.Problem = ('the kit list has an entry this script does not take: {0}' -f (ConvertTo-KitNote $name 80))
             return $kit
         }
         $size = 0L
@@ -11021,9 +11149,61 @@ function ConvertFrom-KitList {
         $files.Add(@{ Name = $name; Size = $size; Sha256 = $hash.ToLowerInvariant() })
     }
     if (-not $hasScript) { $kit.Problem = ('the kit list does not name {0}' -f $UpdateScriptName); return $kit }
-    $kit.Version = [string]$data.version
+    $notes = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in @($data.notes)) {
+        if ($notes.Count -ge $UpdateNotesMax) { break }
+        $line = ConvertTo-KitNote ([string]$entry) $UpdateNoteLength
+        if ($line) { $notes.Add($line) }
+    }
+    $signature = [string]$data.signature
+    if ($signature -notmatch '\A[A-Za-z0-9+/=]{1,2048}\z') { $signature = '' }
+    $kit.Version = $version
     $kit.Files = $files.ToArray()
+    $kit.Notes = $notes.ToArray()
+    $kit.Signature = $signature
     return $kit
+}
+
+function Get-KitSigningText {
+    # The text a kit list's signature is made over and checked against: the version, every
+    # file with its size and SHA256, and the lines of "what is new", one to a line, in the
+    # list's order. Built from what ConvertFrom-KitList read, so it does not depend on how
+    # the JSON is written, and tools/Build-Kit.ps1 builds it with this same function. Pure.
+    param($Kit)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add('Win-Maint kit')
+    $lines.Add(('version {0}' -f $Kit.Version))
+    foreach ($file in @($Kit.Files)) { if ($file) { $lines.Add(('file {0} {1} {2}' -f $file.Name, $file.Size, $file.Sha256)) } }
+    foreach ($note in @($Kit.Notes)) { if ($note) { $lines.Add(('note {0}' -f $note)) } }
+    return (($lines.ToArray() -join "`n") + "`n")
+}
+
+function Test-KitSignature {
+    # Whether -Signature (base64) is the signature of one of -Keys (public RSA keys as XML)
+    # over -Text: PKCS#1 v1.5 with SHA256. The crypto provider classes, because they are in
+    # every .NET this script runs on and also work where Windows is set to FIPS mode.
+    param([string]$Text, [string]$Signature, [string[]]$Keys = @())
+    if (-not $Signature) { return $false }
+    $sha = $null
+    try {
+        $mark = [Convert]::FromBase64String($Signature)
+        $sha = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
+        $algorithm = [Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
+        foreach ($key in @($Keys)) {
+            if (-not $key) { continue }
+            $rsa = New-Object Security.Cryptography.RSACryptoServiceProvider
+            try {
+                $rsa.FromXmlString($key)
+                if ($rsa.VerifyHash($hash, $algorithm, $mark)) { return $true }
+            }
+            catch { Write-Verbose ('A signing key could not be used: {0}' -f $_.Exception.Message) }
+            finally { $rsa.Dispose() }
+        }
+    }
+    catch { Write-Verbose ('The signature could not be checked: {0}' -f $_.Exception.Message) }
+    finally { if ($sha) { $sha.Dispose() } }
+    return $false
 }
 
 function Compare-KitVersion {
@@ -11058,14 +11238,22 @@ function Get-UpdateSourceList {
 function Get-UpdateDecision {
     # What the start of the script does about the published version, and what it says.
     # Action: None (this is the published version, or a newer one), Ask (a newer one is
-    # published and someone is there to ask), Tell (a newer one is published and nobody is
-    # asked: an unattended run, or a preview at the console, which changes nothing) or
-    # Unreachable (the published version could not be read; the run goes on with what is
-    # installed). Lines is what is said (Text, Color), Note the same in one line for the log
-    # of the window's engine, Short a few words for the window's heading. -Kit is what
-    # Get-PublishedKit gave, -Custom says that the addresses came from -UpdateSource and
-    # -Refused names the addresses that were not asked. Pure.
-    param([string]$Installed, $Kit, [bool]$CanAsk, [bool]$Preview, [bool]$Custom, [string[]]$Refused = @())
+    # published and someone is there to ask), Install (a newer one is installed without a
+    # question: -AutoUpdate), Tell (a newer one is published and nobody is asked: a run
+    # nobody watches, -NoCountdown, a preview at the console, which changes nothing, or a
+    # copy of the script under another name, which is not replaced), Skipped (the published
+    # version is the one that was skipped at the question on this machine) or Unreachable
+    # (the published version could not be read; the run goes on with what is installed).
+    # Lines is what is said (Text, Color), Note the same in one line for the log of the
+    # window's engine, Short a few words for the window's heading. -Kit is what
+    # Get-PublishedKit gave, -Custom says that the addresses came from -UpdateSource,
+    # -Refused names the addresses that were not asked, -Preview that this run changes
+    # nothing, -NotAsked why nobody is asked when -CanAsk is false (NoCountdown, or nothing
+    # for a run nobody watches), -Renamed the name of this copy when it is not the kit's
+    # script, -Auto that -AutoUpdate was given and -Skipped the version that was skipped.
+    # Pure.
+    param([string]$Installed, $Kit, [bool]$CanAsk, [bool]$Preview, [bool]$Custom, [string[]]$Refused = @(),
+        [string]$NotAsked = '', [string]$Renamed = '', [bool]$Auto, [string]$Skipped = '')
     $decision = @{ Action = 'None'; Published = ''; Lines = (New-Object System.Collections.Generic.List[object]); Note = ''; Short = '' }
     $place = if ($Custom) { 'the address given with -UpdateSource' } else { 'its repository on GitHub (daviddandrews.github.io/win)' }
     foreach ($address in @($Refused)) {
@@ -11076,7 +11264,7 @@ function Get-UpdateDecision {
         $decision.Action = 'Unreachable'
         $asked = [bool]($Kit -and ($Kit.Reached -or @($Kit.Problems | Where-Object { $_ }).Count -gt 0))
         $why = if (-not $asked) { 'there is no address to ask' }
-        elseif ($Kit.Reached) { '{0} answered, but not with a kit list' -f $place }
+        elseif ($Kit.Reached) { '{0} did not give a kit list this script takes' -f $place }
         else { '{0} cannot be reached from this machine' -f $place }
         $decision.Lines.Add(@{ Text = ('Win-Maint could not check whether it is the newest version: {0}.' -f $why); Color = 'Yellow' })
         if ($Kit) { foreach ($problem in @($Kit.Problems)) { if ($problem) { $decision.Lines.Add(@{ Text = ('  {0}' -f $problem); Color = 'Yellow' }) } } }
@@ -11096,40 +11284,64 @@ function Get-UpdateDecision {
         $decision.Short = ('newer than the published {0}' -f $Kit.Version)
         return $decision
     }
+    $launcher = if ($Custom) { '.' } else { ', or run:  irm daviddandrews.github.io/win | iex' }
+    # A version that was skipped is not offered again; -AutoUpdate installs it all the same
+    if ($Skipped -and $Skipped -eq [string]$Kit.Version -and -not $Auto) {
+        $decision.Action = 'Skipped'
+        $decision.Lines.Add(@{ Text = ('Version {0} of Win-Maint is published. It was skipped on this machine, so it is not offered again; installed here: {1}. To install it, start Win-Maint with -AutoUpdate{2}' -f $Kit.Version, $Installed, $launcher); Color = 'Gray' })
+        $decision.Short = ('version {0} is published and was skipped' -f $Kit.Version)
+        return $decision
+    }
     $decision.Lines.Add(@{ Text = ('A newer version of Win-Maint is published: {0}. Installed here: {1}.' -f $Kit.Version, $Installed); Color = 'Yellow' })
     $decision.Short = ('version {0} is published' -f $Kit.Version)
-    if ($CanAsk) { $decision.Action = 'Ask'; return $decision }
+    $news = @($Kit.Notes | Where-Object { $_ })
+    if ($news.Count -gt 0) {
+        $decision.Lines.Add(@{ Text = ('What is new in {0}:' -f $Kit.Version); Color = 'Gray' })
+        foreach ($entry in $news) { $decision.Lines.Add(@{ Text = ('  - {0}' -f $entry); Color = 'Gray' }) }
+    }
+    if (-not $Renamed) {
+        if ($Auto -and -not $Preview) {
+            $decision.Action = 'Install'
+            $decision.Lines.Add(@{ Text = 'It is installed now, without a question (-AutoUpdate).'; Color = 'Yellow' })
+            return $decision
+        }
+        if ($CanAsk) { $decision.Action = 'Ask'; return $decision }
+    }
     $decision.Action = 'Tell'
-    $how = if ($Custom) { 'start Win-Maint at a desktop' } else { 'start Win-Maint at a desktop, or run:  irm daviddandrews.github.io/win | iex' }
-    if ($Preview) { $decision.Lines.Add(@{ Text = 'A preview changes nothing, so the new version is not installed: this run uses the installed one.'; Color = 'Yellow' }) }
-    else { $decision.Lines.Add(@{ Text = ('Nobody is asked in an unattended run, so this run uses the installed version. To update, {0}' -f $how); Color = 'Yellow' }) }
+    $how = 'start Win-Maint at a desktop, or start it with -AutoUpdate{0}' -f $launcher
+    $said = if ($Renamed) { 'This copy is named {0}, not {1}, so it is not replaced: this run uses it as it is. To update, put the published {1} in its place{2}' -f $Renamed, $UpdateScriptName, $launcher }
+    elseif ($Preview) { 'A preview changes nothing, so the new version is not installed: this run uses the installed one.' }
+    elseif ($NotAsked -eq 'NoCountdown') { 'A run that starts at once (-NoCountdown) asks nobody, so this run uses the installed version. To update, leave -NoCountdown out and {0}' -f $how }
+    else { 'Nobody is asked in an unattended run, so this run uses the installed version. To update, {0}' -f $how }
+    $decision.Lines.Add(@{ Text = $said; Color = 'Yellow' })
     $decision.Note = ('A newer version of Win-Maint is published: {0}. This run uses the installed version, {1}.' -f $Kit.Version, $Installed)
     return $decision
 }
 
-function Get-RelaunchArgument {
-    # The command line that starts the script at -Path with the parameters this run was
-    # given (-Bound, the bound parameters), and with -NoUpdateCheck, so that the new copy
-    # does not ask again. Pure.
-    param([string]$Path, $Bound)
-    $words = New-Object System.Collections.Generic.List[string]
-    foreach ($word in '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') { $words.Add($word) }
-    $words.Add((ConvertTo-ArgumentText $Path))
-    if ($Bound) {
-        foreach ($name in @($Bound.Keys | Sort-Object)) {
-            if ($name -eq 'NoUpdateCheck') { continue }
-            $given = $Bound[$name]
-            if ($given -is [System.Management.Automation.SwitchParameter]) {
-                if ($given.IsPresent) { $words.Add('-' + $name) }
-            }
-            else {
-                $words.Add('-' + $name)
-                $words.Add((ConvertTo-ArgumentText ([string]$given)))
-            }
-        }
+function Get-UpdatedNotice {
+    # What a copy says that was started with -UpdatedFrom, in place of looking for a newer
+    # version itself: the same shape as Get-UpdateDecision gives, so that the run, the
+    # window and the report say it the same way. -From is the version that was replaced a
+    # moment ago (by the older copy's own update, or by the launcher), 0 for a first
+    # installation by the launcher, or this version itself when the launcher found it here
+    # and it matched the published kit. Only a replaced version is a note for the report.
+    # Pure.
+    param([string]$From, [string]$Installed)
+    $notice = @{ Action = 'Updated'; Published = ''; Lines = (New-Object System.Collections.Generic.List[object]); Note = ''; Short = ''; Restart = $false; Script = ''; Saved = $null }
+    if ($From -eq $Installed) {
+        $notice.Lines.Add(@{ Text = ('This is the published version of Win-Maint ({0}): the launcher checked it a moment ago.' -f $Installed); Color = 'Gray' })
+        $notice.Short = 'the newest'
     }
-    $words.Add('-NoUpdateCheck')
-    return ($words.ToArray() -join ' ')
+    elseif ($From -notmatch '[1-9]') {
+        $notice.Lines.Add(@{ Text = ('Win-Maint {0} was installed a moment ago: the published version.' -f $Installed); Color = 'Gray' })
+        $notice.Short = 'just installed'
+    }
+    else {
+        $notice.Note = ('Win-Maint was updated from {0} to {1} a moment ago, before this run.' -f $From, $Installed)
+        $notice.Lines.Add(@{ Text = $notice.Note; Color = 'Yellow' })
+        $notice.Short = ('updated from {0}' -f $From)
+    }
+    return $notice
 }
 
 function Get-Sha256Text {
@@ -11141,82 +11353,227 @@ function Get-Sha256Text {
     finally { $sha.Dispose() }
 }
 
-function Get-WebContent {
-    # What an address answers to a GET: Status, Text (or Bytes with -Bytes) and Problem, the
-    # reason in a few words when there is no answer or not a good one. It waits at most
-    # -Seconds, whatever the network does: a name that does not resolve, a proxy that says
-    # nothing.
-    param([string]$Url, [int]$Seconds = 10, [switch]$Bytes)
-    $result = @{ Status = 0; Text = ''; Bytes = $null; Problem = '' }
-    $client = $null
+function Test-ScriptText {
+    # Whether a text parses as PowerShell here: '' when it does, otherwise the first error.
+    # A new script that does not parse cannot start, so it is not put in place. Pure.
+    param([string]$Text)
+    $tokens = $null
+    $errors = $null
+    $null = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$errors)
+    if ($errors -and $errors.Count -gt 0) { return ('line {0}: {1}' -f $errors[0].Extent.StartLineNumber, ([string]$errors[0].Message).Trim().TrimEnd('.')) }
+    return ''
+}
+
+function Get-WebClient {
+    # An HTTP client for the update check, which never waits longer than -Seconds for an
+    # answer. Whoever asks for it disposes of it.
+    param([int]$Seconds = 10)
+    Add-Type -AssemblyName System.Net.Http
+    $handler = New-Object Net.Http.HttpClientHandler
+    # A proxy that wants the Windows sign-in gets it (the property is not in every .NET)
+    try { $handler.DefaultProxyCredentials = [Net.CredentialCache]::DefaultCredentials }
+    catch { Write-Verbose ('Proxy credentials not set: {0}' -f $_.Exception.Message) }
+    $client = New-Object Net.Http.HttpClient($handler)
+    $client.Timeout = [timespan]::FromSeconds($Seconds)
+    [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', ('Win-Maint/{0}' -f $ScriptVersion))
+    [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('Cache-Control', 'no-cache')
+    return $client
+}
+
+function ConvertFrom-WebTask {
+    # What a finished request says (-Task, from HttpClient.GetAsync): Status, Text (or Bytes
+    # with -Bytes), Problem, the reason in a few words when there is no answer or not a good
+    # one, and Final, the address the answer came from in the end. An answer that was passed
+    # on to an address a kit is not taken from (plain http on another machine) is no answer.
+    param($Task, [int]$Seconds = 10, [switch]$Bytes)
+    $result = @{ Status = 0; Text = ''; Bytes = $null; Problem = ''; Final = '' }
     $response = $null
     try {
-        Add-Type -AssemblyName System.Net.Http
-        $handler = New-Object Net.Http.HttpClientHandler
-        # A proxy that wants the Windows sign-in gets it (the property is not in every .NET)
-        try { $handler.DefaultProxyCredentials = [Net.CredentialCache]::DefaultCredentials }
-        catch { Write-Verbose ('Proxy credentials not set: {0}' -f $_.Exception.Message) }
-        $client = New-Object Net.Http.HttpClient($handler)
-        $client.Timeout = [timespan]::FromSeconds($Seconds)
-        [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('User-Agent', ('Win-Maint/{0}' -f $ScriptVersion))
-        [void]$client.DefaultRequestHeaders.TryAddWithoutValidation('Cache-Control', 'no-cache')
-        $task = $client.GetAsync($Url)
-        if (-not $task.Wait(1000 * $Seconds)) {
-            $client.CancelPendingRequests()
-            $result.Problem = ('no answer within {0} seconds' -f $Seconds)
-            return $result
-        }
-        $response = $task.GetAwaiter().GetResult()
+        $response = $Task.GetAwaiter().GetResult()
         $result.Status = [int]$response.StatusCode
-        if ($result.Status -lt 200 -or $result.Status -gt 299) {
+        if ($response.RequestMessage -and $response.RequestMessage.RequestUri) { $result.Final = [string]$response.RequestMessage.RequestUri.AbsoluteUri }
+        if ($result.Final -and -not (Test-AiEndpoint $result.Final)) {
+            $result.Problem = ('the address passes the request on to {0}, where a kit is not taken from' -f $response.RequestMessage.RequestUri.Host)
+        }
+        elseif ($result.Status -lt 200 -or $result.Status -gt 299) {
             $result.Problem = ('the address answered {0} {1}' -f $result.Status, $response.ReasonPhrase).Trim()
         }
         elseif ($Bytes) { $result.Bytes = [byte[]]$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult() }
         else { $result.Text = [string]$response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
     }
     catch {
+        # A request that ran out of time ends as a cancelled one, and what lies innermost
+        # is then not always the cancellation (a socket's own "Operation canceled", say)
         $reason = $_.Exception
-        while ($reason.InnerException) { $reason = $reason.InnerException }
-        $result.Problem = if ($reason -is [OperationCanceledException]) { 'no answer within {0} seconds' -f $Seconds } else { ([string]$reason.Message).Trim() }
+        $late = $false
+        try { $late = [bool]$Task.IsCanceled } catch { $late = $false }
+        while ($true) {
+            if ($reason -is [OperationCanceledException] -or $reason -is [TimeoutException]) { $late = $true }
+            if (-not $reason.InnerException) { break }
+            $reason = $reason.InnerException
+        }
+        $result.Problem = if ($late) { 'no answer within {0} seconds' -f $Seconds } else { ([string]$reason.Message).Trim() }
     }
-    finally {
-        if ($response) { $response.Dispose() }
-        if ($client) { $client.Dispose() }
-    }
+    finally { if ($response) { $response.Dispose() } }
     return $result
 }
 
-function Get-PublishedKit {
-    # The published kit, from the first of the addresses that gives a kit list: Ok, Source,
-    # Version and Files. Without one, Ok is false and Problems says why, a line for each
-    # address; Reached then says whether any address answered at all.
-    param([string[]]$Source, [int]$Seconds = $UpdateCheckSeconds)
-    $problems = New-Object System.Collections.Generic.List[string]
-    $reached = $false
-    foreach ($base in $Source) {
-        $where = $base
-        try { $where = ([Uri]$base).Host } catch { $where = $base }
-        $got = Get-WebContent -Url ('{0}/{1}' -f $base, $UpdateListName) -Seconds $Seconds
-        if ($got.Status -gt 0) { $reached = $true }
-        if ($got.Problem) { $problems.Add(('{0}: {1}' -f $where, $got.Problem)); continue }
-        $kit = ConvertFrom-KitList $got.Text
-        if ($kit.Problem) { $problems.Add(('{0}: {1}' -f $where, $kit.Problem)); continue }
-        return @{ Ok = $true; Reached = $true; Source = $base; Version = $kit.Version; Files = $kit.Files; Problems = $problems.ToArray() }
+function Get-WebContent {
+    # What an address answers to a GET: see ConvertFrom-WebTask. It waits at most -Seconds,
+    # whatever the network does: a name that does not resolve, a proxy that says nothing.
+    param([string]$Url, [int]$Seconds = 10, [switch]$Bytes)
+    $client = $null
+    try {
+        # The client's own limit is a little longer than the wait here, so that this wait
+        # is the one that ends first and says so
+        $client = Get-WebClient -Seconds ($Seconds + 2)
+        $task = $client.GetAsync($Url)
+        $finished = $false
+        # A request that failed is a finished one too: ConvertFrom-WebTask says why
+        try { $finished = $task.Wait(1000 * $Seconds) } catch { $finished = $true }
+        if (-not $finished) {
+            $client.CancelPendingRequests()
+            return @{ Status = 0; Text = ''; Bytes = $null; Problem = ('no answer within {0} seconds' -f $Seconds); Final = '' }
+        }
+        return (ConvertFrom-WebTask -Task $task -Seconds $Seconds -Bytes:$Bytes)
     }
-    return @{ Ok = $false; Reached = $reached; Source = ''; Version = ''; Files = @(); Problems = $problems.ToArray() }
+    catch {
+        $reason = $_.Exception
+        while ($reason.InnerException) { $reason = $reason.InnerException }
+        return @{ Status = 0; Text = ''; Bytes = $null; Problem = ([string]$reason.Message).Trim(); Final = '' }
+    }
+    finally { if ($client) { $client.Dispose() } }
+}
+
+function Get-PublishedKit {
+    # The published kit: Ok, Source, Version, Files and Notes, from the first address that
+    # answers with a kit list signed by one of -Keys. All the addresses are asked at the
+    # same time, so the wait is -Seconds at the most however many there are; of those that
+    # have answered, the one named first counts. Without a kit, Ok is false and Problems
+    # says why, a line for each address; Reached then says whether any address gave an
+    # answer at all.
+    param([string[]]$Source, [int]$Seconds = $UpdateCheckSeconds, [string[]]$Keys = $UpdateKeys)
+    $bases = @($Source | Where-Object { $_ })
+    $problems = @{}
+    $tasks = @{}
+    $reached = $false
+    $found = $null
+    $client = $null
+    try {
+        # The client's own limit is a little longer than the wait below, which ends first
+        if ($bases.Count -gt 0) { $client = Get-WebClient -Seconds ($Seconds + 2) }
+        for ($i = 0; $i -lt $bases.Count; $i++) {
+            try { $tasks[$i] = $client.GetAsync(('{0}/{1}' -f $bases[$i], $UpdateListName)) }
+            catch { $problems[$i] = ([string]$_.Exception.Message).Trim() }
+        }
+        $until = (Get-Date).AddSeconds($Seconds)
+        while (-not $found -and $tasks.Count -gt 0) {
+            foreach ($i in @($tasks.Keys | Sort-Object)) {
+                if (-not $tasks[$i].IsCompleted) { continue }
+                $got = ConvertFrom-WebTask -Task $tasks[$i] -Seconds $Seconds
+                $tasks.Remove($i)
+                if ($got.Status -gt 0) { $reached = $true }
+                if ($got.Problem) { $problems[$i] = $got.Problem; continue }
+                $kit = ConvertFrom-KitList $got.Text
+                if ($kit.Problem) { $problems[$i] = $kit.Problem; continue }
+                if (-not (Test-KitSignature -Text (Get-KitSigningText $kit) -Signature $kit.Signature -Keys $Keys)) {
+                    $problems[$i] = if ($kit.Signature) { 'the kit list is not signed with the key of Win-Maint' } else { 'the kit list is not signed' }
+                    continue
+                }
+                $found = @{ Ok = $true; Reached = $true; Source = $bases[$i]; Version = $kit.Version; Files = $kit.Files; Notes = $kit.Notes }
+                break
+            }
+            if ($found -or $tasks.Count -eq 0) { break }
+            $left = [int]($until - (Get-Date)).TotalMilliseconds
+            if ($left -le 0) { break }
+            $waiting = [Threading.Tasks.Task[]]@(foreach ($i in @($tasks.Keys)) { $tasks[$i] })
+            try { [void][Threading.Tasks.Task]::WaitAny($waiting, [Math]::Min($left, 250)) }
+            catch { Start-Sleep -Milliseconds 50 }
+        }
+        if (-not $found) { foreach ($i in @($tasks.Keys)) { $problems[$i] = ('no answer within {0} seconds' -f $Seconds) } }
+        if ($client) { $client.CancelPendingRequests() }
+    }
+    catch {
+        $reason = $_.Exception
+        while ($reason.InnerException) { $reason = $reason.InnerException }
+        for ($i = 0; $i -lt $bases.Count; $i++) { if (-not $problems.ContainsKey($i)) { $problems[$i] = ([string]$reason.Message).Trim() } }
+        $found = $null
+    }
+    finally { if ($client) { $client.Dispose() } }
+    $said = New-Object System.Collections.Generic.List[string]
+    for ($i = 0; $i -lt $bases.Count; $i++) {
+        if (-not $problems.ContainsKey($i)) { continue }
+        $where = $bases[$i]
+        try { $where = ([Uri]$bases[$i]).Host } catch { $where = $bases[$i] }
+        $said.Add(('{0}: {1}' -f $where, $problems[$i]))
+    }
+    if ($found) {
+        $found['Problems'] = $said.ToArray()
+        return $found
+    }
+    return @{ Ok = $false; Reached = $reached; Source = ''; Version = ''; Files = @(); Notes = @(); Problems = $said.ToArray() }
+}
+
+function Restore-InstalledKit {
+    # Puts back what Save-PublishedKit changed: the files it set aside go back to their
+    # places (-Replaced names the places), and the files that were not there before go
+    # (-Added). Returns '' or what could not be put back.
+    param([string[]]$Replaced = @(), [string[]]$Added = @())
+    $problems = New-Object System.Collections.Generic.List[string]
+    foreach ($target in @($Replaced)) {
+        if (-not $target) { continue }
+        $aside = $target + $UpdateAsideSuffix
+        try {
+            if (-not [IO.File]::Exists($aside)) { continue }
+            if ([IO.File]::Exists($target)) {
+                [IO.File]::SetAttributes($target, [IO.FileAttributes]::Normal)
+                [IO.File]::Delete($target)
+            }
+            [IO.File]::Move($aside, $target)
+        }
+        catch { $problems.Add(('{0} was not put back ({1})' -f (Split-Path $target -Leaf), ([string]$_.Exception.Message).Trim().TrimEnd('.'))) }
+    }
+    foreach ($target in @($Added)) {
+        if (-not $target) { continue }
+        try { if ([IO.File]::Exists($target)) { [IO.File]::Delete($target) } }
+        catch { $problems.Add(('{0} was not removed ({1})' -f (Split-Path $target -Leaf), ([string]$_.Exception.Message).Trim().TrimEnd('.'))) }
+    }
+    return ($problems.ToArray() -join '; ')
+}
+
+function Clear-UpdateAside {
+    # Deletes the copies an update set aside (-Path names the files that were replaced),
+    # once the new version runs
+    param([string[]]$Path = @())
+    foreach ($target in @($Path)) {
+        if (-not $target) { continue }
+        $aside = $target + $UpdateAsideSuffix
+        try {
+            if ([IO.File]::Exists($aside)) {
+                [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal)
+                [IO.File]::Delete($aside)
+            }
+        }
+        catch { Write-Verbose ('Not removed: {0}' -f $aside) }
+    }
 }
 
 function Save-PublishedKit {
-    # Puts the published kit in place of the installed one, in -Folder: every file that is
+    # Puts the published kit in place of the installed one, in -Folder. Every file that is
     # not there already is downloaded, checked against the size and the SHA256 of the kit
-    # list and written next to its place, and only when all of them are right is anything
-    # replaced; a file that is replaced is set aside first and put back if the new one cannot
-    # take its place. Returns Ok, Problem and Script (the new script). The files are handled
-    # with .NET, so that a preview setting of the session does not turn this into a preview:
-    # it runs only after the answer Yes.
+    # list (and a script must parse here) and written next to its place; only when all of
+    # them are right is anything replaced. A file that is replaced is set aside
+    # (<name>.old), not deleted: it goes back if a later file cannot take its place, or if
+    # the new version does not start (Restore-InstalledKit), and it is deleted once the new
+    # version runs (Clear-UpdateAside). Returns Ok, Problem, Script (the new script),
+    # Replaced and Added (the files that were replaced and those that are new) and
+    # Downloaded. The files are handled with .NET, so that a preview setting of the session
+    # does not turn this into a preview: it runs only after the answer Yes.
     param($Kit, [string]$Folder)
-    $result = @{ Ok = $false; Problem = ''; Script = (Join-Path $Folder $UpdateScriptName) }
+    $result = @{ Ok = $false; Problem = ''; Script = (Join-Path $Folder $UpdateScriptName); Replaced = @(); Added = @(); Downloaded = 0 }
     $parts = New-Object System.Collections.Generic.List[string]
+    $swapped = New-Object System.Collections.Generic.List[string]
+    $fresh = New-Object System.Collections.Generic.List[string]
     try {
         foreach ($file in @($Kit.Files)) {
             $target = Join-Path $Folder $file.Name
@@ -11228,33 +11585,50 @@ function Save-PublishedKit {
                 throw ('{0} arrived with {1:N0} bytes; the kit list says {2:N0}' -f $file.Name, $arrived, $file.Size)
             }
             if ((Get-Sha256Text $got.Bytes) -ne $file.Sha256) { throw ('{0} does not match its SHA256 in the kit list' -f $file.Name) }
+            if ($file.Name -like '*.ps1') {
+                $fault = Test-ScriptText ([Text.Encoding]::ASCII.GetString($got.Bytes))
+                if ($fault) { throw ('{0} is not a script that can run here ({1})' -f $file.Name, $fault) }
+            }
+            # On the list before it is written: a file that is written only in part goes too
             $part = $target + '.download'
-            [IO.File]::WriteAllBytes($part, $got.Bytes)
             $parts.Add($part)
+            [IO.File]::WriteAllBytes($part, $got.Bytes)
         }
+        $result.Downloaded = $parts.Count
         foreach ($part in $parts.ToArray()) {
             $target = $part.Substring(0, $part.Length - '.download'.Length)
-            if (-not [IO.File]::Exists($target)) { [IO.File]::Move($part, $target); continue }
-            # The installed file is set aside, not deleted, until the new one is in its
-            # place: if that fails, the old one is put back and the installation still runs
-            $aside = $target + '.old'
-            if ([IO.File]::Exists($aside)) { [IO.File]::Delete($aside) }
+            if (-not [IO.File]::Exists($target)) {
+                [IO.File]::Move($part, $target)
+                $fresh.Add($target)
+                continue
+            }
+            # A read-only file moves, but could not be deleted later: the mark goes first
+            $aside = $target + $UpdateAsideSuffix
+            if ([IO.File]::Exists($aside)) {
+                [IO.File]::SetAttributes($aside, [IO.FileAttributes]::Normal)
+                [IO.File]::Delete($aside)
+            }
+            [IO.File]::SetAttributes($target, [IO.FileAttributes]::Normal)
             [IO.File]::Move($target, $aside)
             try { [IO.File]::Move($part, $target) }
             catch {
                 [IO.File]::Move($aside, $target)
                 throw
             }
-            try { [IO.File]::Delete($aside) }
-            catch { Write-Verbose ('Not removed: {0}' -f $aside) }
+            $swapped.Add($target)
         }
         $parts.Clear()
         $result.Ok = $true
+        $result.Replaced = $swapped.ToArray()
+        $result.Added = $fresh.ToArray()
     }
     catch {
         $reason = $_.Exception
         while ($reason.InnerException) { $reason = $reason.InnerException }
         $result.Problem = ([string]$reason.Message).Trim().TrimEnd('.')
+        # Nothing stays half replaced: what was put in place already goes back
+        $undone = Restore-InstalledKit -Replaced $swapped.ToArray() -Added $fresh.ToArray()
+        if ($undone) { $result.Problem += '; ' + $undone }
     }
     finally {
         foreach ($part in $parts.ToArray()) {
@@ -11263,6 +11637,47 @@ function Save-PublishedKit {
         }
     }
     return $result
+}
+
+function Initialize-SettingsFolder {
+    # Makes the folder of what Win-Maint keeps for this machine (%ProgramData%\Win-Maint:
+    # the AI settings, the skipped version) and gives it permissions of its own:
+    # administrators and the system, nobody else, nothing inherited. .NET calls, so that a
+    # preview setting of the session does not stop what a person just asked for.
+    param([string]$Folder)
+    if (-not [IO.Directory]::Exists($Folder)) { $null = [IO.Directory]::CreateDirectory($Folder) }
+    $access = New-Object Security.AccessControl.DirectorySecurity
+    $access.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18') {
+        $who = New-Object Security.Principal.SecurityIdentifier($sid)
+        $rule = New-Object Security.AccessControl.FileSystemAccessRule($who, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+        $access.AddAccessRule($rule)
+    }
+    [IO.Directory]::SetAccessControl($Folder, $access)
+}
+
+function Read-UpdateSetting {
+    # What is kept for the check on this machine: SkipVersion, the published version that
+    # was skipped at the question. Empty when nothing is kept or the file cannot be read.
+    $settings = @{ SkipVersion = '' }
+    try {
+        if ([IO.File]::Exists($UpdateSettingsFile)) {
+            $stored = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($UpdateSettingsFile)) -ErrorAction Stop
+            if ($stored -and [string]$stored.SkipVersion -match '\A[0-9]{1,9}(\.[0-9]{1,9}){1,3}\z') { $settings.SkipVersion = [string]$stored.SkipVersion }
+        }
+    }
+    catch { Write-Verbose ('What is kept for the update check could not be read: {0}' -f $_.Exception.Message) }
+    return $settings
+}
+
+function Save-UpdateSetting {
+    # Writes what is kept for the check (see Read-UpdateSetting), beside the AI settings in
+    # the folder only administrators and the system can open. Like the installation itself
+    # it is what the person just chose, so it is written beside -WhatIf too.
+    param([hashtable]$Settings)
+    Initialize-SettingsFolder (Split-Path $UpdateSettingsFile -Parent)
+    $stored = [ordered]@{ SkipVersion = [string]$Settings.SkipVersion }
+    [IO.File]::WriteAllText($UpdateSettingsFile, (ConvertTo-Json -InputObject $stored), (New-Object Text.UTF8Encoding($false)))
 }
 
 function Write-UpdateLine {
@@ -11289,9 +11704,10 @@ function Test-UpdateQuestion {
 
 function Read-UpdateAnswer {
     # Asks at the console whether to install the published version and waits -Seconds for a
-    # key: Yes, No, or None when nobody answered (or no key can be read here).
+    # key: Yes, No, Skip (not this version, and do not offer it again), None when nobody
+    # answered, or NoKey when no key can be read here.
     param([string]$Published, [int]$Seconds)
-    Write-UpdateLine ('Install version {0} now and start it?   [Y] yes   [N] no, run the installed version' -f $Published) 'Cyan'
+    Write-UpdateLine ('Install version {0} now and start it?   [Y] yes   [N] not now   [S] skip this version' -f $Published) 'Cyan'
     Write-UpdateLine ('Without an answer the installed version runs in {0} seconds.' -f $Seconds) 'Cyan'
     try {
         while ([Console]::KeyAvailable) { [void][Console]::ReadKey($true) }
@@ -11301,62 +11717,125 @@ function Read-UpdateAnswer {
                 $key = [Console]::ReadKey($true).Key
                 if ($key -eq [ConsoleKey]::Y) { return 'Yes' }
                 if ($key -eq [ConsoleKey]::N -or $key -eq [ConsoleKey]::Escape) { return 'No' }
+                if ($key -eq [ConsoleKey]::S) { return 'Skip' }
             }
             Start-Sleep -Milliseconds 100
         }
     }
-    catch { Write-Verbose ('No key could be read: {0}' -f $_.Exception.Message) }
+    catch {
+        Write-Verbose ('No key could be read: {0}' -f $_.Exception.Message)
+        return 'NoKey'
+    }
     return 'None'
 }
 
 function Invoke-UpdatedScript {
-    # Starts the newly installed script in this console, with the parameters this run was
-    # given, waits for it and returns its exit code.
+    # Starts the newly installed script in this console, in the folder the person is in and
+    # with the parameters this run was given, and waits for it. Returns ExitCode, Started
+    # (whether the new copy got as far as its own start: it says so by the event named in
+    # its environment, and it deletes the script it replaced; see Complete-UpdateStart) and
+    # Problem when it could not be started at all.
     param([string]$Path)
-    $start = New-Object Diagnostics.ProcessStartInfo
-    $start.FileName = (Get-Process -Id $PID).Path
-    $start.Arguments = Get-RelaunchArgument -Path $Path -Bound $BoundParameters
-    $start.UseShellExecute = $false
-    $process = [Diagnostics.Process]::Start($start)
-    $process.WaitForExit()
-    return [int]$process.ExitCode
+    $outcome = @{ ExitCode = 1; Started = $false; Problem = '' }
+    $signal = $null
+    try {
+        $name = 'Local\WinMaint-Started-{0}' -f [guid]::NewGuid().ToString('N')
+        $signal = New-Object Threading.EventWaitHandle($false, [Threading.EventResetMode]::ManualReset, $name)
+        $here = (Get-Location -PSProvider FileSystem).ProviderPath
+        $start = New-Object Diagnostics.ProcessStartInfo
+        $start.FileName = (Get-Process -Id $PID).Path
+        $start.Arguments = Get-RelaunchArgument -Path $Path -Bound $BoundParameters -Location $here -Skip @('NoUpdateCheck', 'UpdatedFrom') -After @('-UpdatedFrom', (ConvertTo-ArgumentText $ScriptVersion))
+        $start.WorkingDirectory = $here
+        $start.UseShellExecute = $false
+        $start.EnvironmentVariables[$UpdateSignalVariable] = $name
+        $process = [Diagnostics.Process]::Start($start)
+        $process.WaitForExit()
+        $outcome.ExitCode = [int]$process.ExitCode
+        $outcome.Started = $signal.WaitOne(0) -or -not [IO.File]::Exists($Path + $UpdateAsideSuffix)
+    }
+    catch {
+        $reason = $_.Exception
+        while ($reason.InnerException) { $reason = $reason.InnerException }
+        $outcome.Problem = ([string]$reason.Message).Trim().TrimEnd('.')
+    }
+    finally { if ($signal) { $signal.Close() } }
+    return $outcome
+}
+
+function Complete-UpdateStart {
+    # What a newly installed copy does first (it was started with -UpdatedFrom): it tells
+    # the copy that started it that it runs, by the event that copy named, and deletes the
+    # script it replaced, which was kept until now so that it could be put back. The copy
+    # that waits takes either as the sign that the new version started; without both it
+    # puts the old script back and runs it. Keep both: every installed version counts on
+    # them in the version that follows it.
+    try {
+        $name = [Environment]::GetEnvironmentVariable($UpdateSignalVariable)
+        if ($name) {
+            # Not for the processes this copy starts: its engine, the programs of its steps
+            [Environment]::SetEnvironmentVariable($UpdateSignalVariable, $null)
+            $signal = [Threading.EventWaitHandle]::OpenExisting($name)
+            try { [void]$signal.Set() } finally { $signal.Close() }
+        }
+    }
+    catch { Write-Verbose ('The start was not signalled: {0}' -f $_.Exception.Message) }
+    Clear-UpdateAside -Path @($PSCommandPath)
 }
 
 function Invoke-UpdateCheck {
     # The first thing a run does: is this the published version? Returns what was found and
-    # said (see Get-UpdateDecision), with Restart and Script set when a new version was
-    # installed and is to be started in place of this one. -Window: the window will be
-    # shown, so the question is a dialog and not a line at the console.
+    # said (see Get-UpdateDecision), with Restart, Script and Saved (what Save-PublishedKit
+    # gave) set when a new version was installed and is to be started in place of this one.
+    # -Window: the window will be shown, so the question is a dialog and not a line at the
+    # console.
     param([bool]$Window)
     $sources = Get-UpdateSourceList -Given $UpdateSource -BuiltIn $UpdateSources
-    $kit = @{ Ok = $false; Reached = $false; Source = ''; Version = ''; Files = @(); Problems = @() }
+    $kit = @{ Ok = $false; Reached = $false; Source = ''; Version = ''; Files = @(); Notes = @(); Problems = @() }
     if ($sources.Good.Count -gt 0) {
         Write-UpdateLine ('Win-Maint {0}: looking for a newer version at {1}...' -f $ScriptVersion, ([Uri]$sources.Good[0]).Host)
         $kit = Get-PublishedKit -Source $sources.Good
     }
     $custom = [bool]([string]$UpdateSource).Trim()
-    $state = Get-UpdateDecision -Installed $ScriptVersion -Kit $kit -CanAsk (Test-UpdateQuestion -Window $Window) -Preview ([bool]$WhatIfPreference -and -not $Window) -Custom $custom -Refused $sources.Bad
+    # A copy under another name is not replaced: the kit's files go under the kit's names
+    $leaf = Split-Path $PSCommandPath -Leaf
+    $renamed = if ($leaf -ne $UpdateScriptName) { $leaf } else { '' }
+    $kept = Read-UpdateSetting
+    $unasked = if ($NoCountdown) { 'NoCountdown' } else { '' }
+    $state = Get-UpdateDecision -Installed $ScriptVersion -Kit $kit -CanAsk (Test-UpdateQuestion -Window $Window) -Preview ([bool]$WhatIfPreference) -Custom $custom -Refused $sources.Bad -NotAsked $unasked -Renamed $renamed -Auto ([bool]$AutoUpdate) -Skipped $kept.SkipVersion
     $state['Restart'] = $false
     $state['Script'] = ''
+    $state['Saved'] = $null
     foreach ($line in $state.Lines) { Write-UpdateLine $line.Text $line.Color }
-    if ($state.Action -ne 'Ask') { return $state }
+    if ($state.Action -notin 'Ask', 'Install') { return $state }
 
     $from = ([Uri]$kit.Source).Host
-    $answer = if ($Window) { Show-UpdateDialog -Installed $ScriptVersion -Published $state.Published -From $from -Seconds $UpdateAskSeconds }
-    else { Read-UpdateAnswer -Published $state.Published -Seconds $UpdateAskSeconds }
+    $answer = 'Yes'
+    if ($state.Action -eq 'Ask') {
+        $answer = if ($Window) { Show-UpdateDialog -Installed $ScriptVersion -Published $state.Published -From $from -Seconds $UpdateAskSeconds -Notes $kit.Notes }
+        else { Read-UpdateAnswer -Published $state.Published -Seconds $UpdateAskSeconds }
+    }
     $after = ''
     if ($answer -eq 'Yes') {
-        Write-UpdateLine ('Downloading version {0} from {1}...' -f $state.Published, $from)
+        Write-UpdateLine ('Installing version {0} from {1}...' -f $state.Published, $from)
         $saved = Save-PublishedKit -Kit $kit -Folder (Split-Path $PSCommandPath -Parent)
         if ($saved.Ok) {
-            Write-UpdateLine ('Version {0} is installed in place of {1}. Starting it...' -f $state.Published, $ScriptVersion) 'Green'
+            Write-UpdateLine ('Version {0} is in the place of {1}. Starting it...' -f $state.Published, $ScriptVersion) 'Green'
             $state.Restart = $true
             $state.Script = $saved.Script
+            $state.Saved = $saved
             return $state
         }
         $after = ('The new version could not be installed: {0}. This run uses the installed version, {1}.' -f $saved.Problem, $ScriptVersion)
     }
+    elseif ($answer -eq 'Skip') {
+        try {
+            Save-UpdateSetting @{ SkipVersion = $state.Published }
+            $after = ('Version {0} is skipped: it is not offered again on this machine (-AutoUpdate installs it all the same). This run uses the installed version, {1}.' -f $state.Published, $ScriptVersion)
+        }
+        catch { $after = ('It was not installed now, and the choice to skip it could not be kept ({0}): this run uses the installed version, {1}.' -f ([string]$_.Exception.Message).Trim().TrimEnd('.'), $ScriptVersion) }
+    }
     elseif ($answer -eq 'No') { $after = ('It was not installed now: this run uses the installed version, {0}.' -f $ScriptVersion) }
+    elseif ($answer -eq 'NoKey') { $after = ('No key can be read in this console, so nobody could answer: this run uses the installed version, {0}.' -f $ScriptVersion) }
     else { $after = ('No answer in {0} seconds: this run uses the installed version, {1}.' -f $UpdateAskSeconds, $ScriptVersion) }
     $state.Lines.Add(@{ Text = $after; Color = 'Yellow' })
     Write-UpdateLine $after 'Yellow'
@@ -11365,9 +11844,174 @@ function Invoke-UpdateCheck {
 }
 #endregion
 
+#region Folder protection
+# Win-Maint runs as administrator, so whoever can change its script, or the repair images in
+# its work folder, can run anything as administrator. A folder made in the root of the system
+# drive inherits "Modify" for every signed-in user, and C:\Win-Maint is such a folder. So a run
+# looks at the script's folder and at the work folder, gives Win-Maint's own folder
+# permissions of its own, and says so about any other (the owner, 2026-12-11).
+
+function Get-AccessWriter {
+    # Who, besides those of -Trusted, may change what is in a folder, from its access rules
+    # (-Rules: Sid, Rights as a number, Allow) and its owner (-Owner, a SID, who can always
+    # give himself the rest): their SIDs, each once. Writing, deleting, changing the
+    # permissions and taking ownership count; reading and running do not. The built-in
+    # Administrator account and a domain's administrator groups are trusted like the local
+    # administrators. Pure.
+    param($Rules, [string]$Owner = '', [string[]]$Trusted = @())
+    # FILE_WRITE_DATA, FILE_APPEND_DATA, FILE_WRITE_EA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES,
+    # DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL and GENERIC_WRITE
+    $write = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    $candidates = New-Object System.Collections.Generic.List[string]
+    foreach ($rule in @($Rules)) {
+        if ($rule -and $rule.Allow -and (([long]$rule.Rights) -band $write)) { $candidates.Add([string]$rule.Sid) }
+    }
+    if ($Owner) { $candidates.Add($Owner) }
+    $found = New-Object System.Collections.Generic.List[string]
+    foreach ($sid in $candidates.ToArray()) {
+        if (-not $sid -or $sid -in $Trusted -or $sid -match '\AS-1-5-21-[0-9-]+-(500|512|519)\z') { continue }
+        if (-not $found.Contains($sid)) { $found.Add($sid) }
+    }
+    return $found.ToArray()
+}
+
+function Get-FolderWriter {
+    # Who besides the administrators, the system and the account this run belongs to may
+    # change what is in a folder: Known (whether its permissions can be read and set at all:
+    # not on a share, not on a volume without permissions such as FAT) and Names.
+    param([string]$Path)
+    $answer = @{ Known = $false; Names = @() }
+    try {
+        if ($Path -match '^\\\\') { return $answer }
+        $format = (New-Object IO.DriveInfo([IO.Path]::GetPathRoot($Path))).DriveFormat
+        if ($format -notin 'NTFS', 'ReFS') { return $answer }
+        $access = [IO.Directory]::GetAccessControl($Path)
+        $rules = @(foreach ($rule in $access.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+                @{ Sid = [string]$rule.IdentityReference.Value; Rights = [int]$rule.FileSystemRights; Allow = ($rule.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) }
+            })
+        $owner = [string]$access.GetOwner([Security.Principal.SecurityIdentifier]).Value
+        # The account this run belongs to is no stranger to it: an administrator's own folder
+        # (a download folder, say) is not reported to that administrator
+        $trusted = @($FolderTrustedSids) + [string][Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $names = @(foreach ($sid in @(Get-AccessWriter -Rules $rules -Owner $owner -Trusted $trusted)) {
+                try { (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value }
+                catch { $sid }
+            })
+        $answer.Known = $true
+        $answer.Names = $names
+    }
+    catch { Write-Verbose ('The permissions of {0} could not be read: {1}' -f $Path, $_.Exception.Message) }
+    return $answer
+}
+
+function Protect-KitFolder {
+    # Gives a folder of Win-Maint permissions of its own, nothing inherited: the
+    # administrators and the system have full access, users may read and run, and the
+    # administrators own it. What is directly in it gets the folder's permissions and
+    # nothing of its own; what lies deeper and inherits follows by itself. .NET calls, so
+    # that a preview setting of the session does not stop them. Returns '' or why it could
+    # not be done.
+    param([string]$Path)
+    try {
+        $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
+        foreach ($withOwner in $true, $false) {
+            $access = New-Object Security.AccessControl.DirectorySecurity
+            $access.SetAccessRuleProtection($true, $false)
+            foreach ($entry in @(@{ Sid = 'S-1-5-32-544'; Rights = 'FullControl' }, @{ Sid = 'S-1-5-18'; Rights = 'FullControl' }, @{ Sid = 'S-1-5-32-545'; Rights = 'ReadAndExecute' })) {
+                $who = New-Object Security.Principal.SecurityIdentifier($entry.Sid)
+                $rule = New-Object Security.AccessControl.FileSystemAccessRule($who, $entry.Rights, 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+                $access.AddAccessRule($rule)
+            }
+            if ($withOwner) { $access.SetOwner($admins) }
+            try {
+                [IO.Directory]::SetAccessControl($Path, $access)
+                break
+            }
+            catch {
+                # Without the right to name an owner, the permissions alone
+                if (-not $withOwner) { throw }
+            }
+        }
+        foreach ($item in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+            try {
+                if ($item.PSIsContainer) {
+                    $plain = New-Object Security.AccessControl.DirectorySecurity
+                    $plain.SetAccessRuleProtection($false, $false)
+                    $plain.SetOwner($admins)
+                    [IO.Directory]::SetAccessControl($item.FullName, $plain)
+                }
+                else {
+                    $plain = New-Object Security.AccessControl.FileSecurity
+                    $plain.SetAccessRuleProtection($false, $false)
+                    $plain.SetOwner($admins)
+                    [IO.File]::SetAccessControl($item.FullName, $plain)
+                }
+            }
+            catch { Write-Verbose ('The permissions of {0} were not set: {1}' -f $item.FullName, $_.Exception.Message) }
+        }
+        return ''
+    }
+    catch {
+        $reason = $_.Exception
+        while ($reason.InnerException) { $reason = $reason.InnerException }
+        return ([string]$reason.Message).Trim().TrimEnd('.')
+    }
+}
+
+function Get-FolderProtectionPlan {
+    # What a run does about a folder others than administrators can write to: Protect (it
+    # is Win-Maint's own folder: the one it made in this run, or -Default, the folder the
+    # launcher installs to), Preview (its own, but this run changes nothing) or Tell (any
+    # other folder is left as it is, and the run says so). Pure.
+    param([string]$Folder, [string]$Default, [bool]$IsNew, [bool]$Preview)
+    if ($IsNew) { return 'Protect' }
+    if ($Folder.TrimEnd('\') -ine $Default.TrimEnd('\')) { return 'Tell' }
+    if ($Preview) { return 'Preview' }
+    return 'Protect'
+}
+
+function Invoke-FolderProtection {
+    # At the start of a run: the script's folder and the work folder are looked at (see the
+    # head of this region). -WorkFolderIsNew says that this run made the work folder.
+    param([bool]$WorkFolderIsNew)
+    $default = Join-Path $env:SystemDrive 'Win-Maint'
+    $rights = 'full access for administrators and the system, reading for users'
+    $seen = @{}
+    foreach ($entry in @(@{ Path = (Split-Path $PSCommandPath -Parent); New = $false }, @{ Path = $WorkFolder; New = $WorkFolderIsNew })) {
+        $folder = ([string]$entry.Path).TrimEnd('\')
+        if (-not $folder -or $seen.ContainsKey($folder.ToLowerInvariant()) -or -not [IO.Directory]::Exists($folder)) { continue }
+        $seen[$folder.ToLowerInvariant()] = $true
+        $before = Get-FolderWriter $folder
+        if (-not $before.Known -or @($before.Names).Count -eq 0) { continue }
+        $who = @($before.Names) -join ', '
+        $plan = Get-FolderProtectionPlan -Folder $folder -Default $default -IsNew ([bool]$entry.New) -Preview ([bool]$WhatIfPreference)
+        if ($plan -eq 'Tell') {
+            Write-Info ('{0} can be changed by others than administrators ({1}). Win-Maint runs as administrator, so whoever can change its script or its repair images can run anything as administrator. Win-Maint protects its own folder, {2}; this one is left as it is.' -f $folder, $who, $default) Yellow
+            continue
+        }
+        if ($plan -eq 'Preview') {
+            Write-Info ('{0} can be changed by others than administrators ({1}). A run that is not a preview gives it permissions of its own: {2}.' -f $folder, $who, $rights) Yellow
+            continue
+        }
+        if (-not $entry.New -and -not (Confirm-Action -Target $folder -Action ('Give the folder permissions of its own ({0})' -f $rights))) { continue }
+        $problem = Protect-KitFolder $folder
+        $after = Get-FolderWriter $folder
+        if ($problem -or @($after.Names).Count -gt 0) {
+            $left = if ($problem) { $problem } else { 'still open to {0}' -f (@($after.Names) -join ', ') }
+            Write-Info ('{0} can be changed by others than administrators ({1}), and it could not be protected: {2}.' -f $folder, $who, $left) Yellow
+        }
+        elseif (-not $entry.New) {
+            Write-Info ('{0} could be changed by others than administrators ({1}). It has permissions of its own now: {2}.' -f $folder, $who, $rights) Yellow
+        }
+    }
+}
+#endregion
+
 #region Main
 function Invoke-Maintenance {
     $startTime = Get-Date
+    # A work folder this run makes is Win-Maint's own (see "Folder protection")
+    $workFolderIsNew = -not [IO.Directory]::Exists($WorkFolder)
     New-Item -Path $RunLogFolder -ItemType Directory -Force -WhatIf:$false -Confirm:$false | Out-Null
     $transcript = $false
     try {
@@ -11416,6 +12060,9 @@ function Invoke-Maintenance {
             Write-Info 'An earlier run was cut off. Put back what it had changed for its own use:' Yellow
             foreach ($line in $undone) { Write-Info ('  {0}' -f $line) Yellow }
         }
+        # Who else can change the script and the work folder (see "Folder protection")
+        try { Invoke-FolderProtection -WorkFolderIsNew $workFolderIsNew }
+        catch { Write-Info ('The permissions of the Win-Maint folders could not be checked: {0}' -f $_.Exception.Message) Yellow }
 
         Invoke-IntroTune
         if (-not $NoCountdown -and -not $WhatIfPreference) {
@@ -11590,11 +12237,17 @@ $WindowNewVersionXaml = @'
   <StackPanel Margin="18">
     <TextBlock FontSize="17" FontWeight="SemiBold" Margin="0,0,0,10" Text="A newer version of Win-Maint is published"/>
     <TextBlock x:Name="txtUpdateVersions" TextWrapping="Wrap" Margin="0,0,0,10"/>
+    <StackPanel x:Name="pnlUpdateNews" Margin="0,0,0,10" Visibility="Collapsed">
+      <TextBlock FontWeight="SemiBold" Margin="0,0,0,3" Text="What is new"/>
+      <TextBlock x:Name="txtUpdateNews" TextWrapping="Wrap"/>
+    </StackPanel>
     <TextBlock x:Name="txtUpdateHow" TextWrapping="Wrap" Foreground="#FF5F6672" Margin="0,0,0,12"/>
     <TextBlock x:Name="txtUpdateCountdown" TextWrapping="Wrap" Margin="0,0,0,14"/>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
       <Button x:Name="btnUpdateNow" Content="Update now" MinWidth="110" Padding="10,4" Margin="0,0,8,0" IsDefault="True"/>
-      <Button x:Name="btnUpdateLater" Content="Not now" MinWidth="110" Padding="10,4" IsCancel="True"/>
+      <Button x:Name="btnUpdateLater" Content="Not now" MinWidth="110" Padding="10,4" Margin="0,0,8,0" IsCancel="True"/>
+      <Button x:Name="btnUpdateSkip" Content="Skip this version" MinWidth="130" Padding="10,4"
+              ToolTip="Runs the installed version and does not offer this one again. A later version is offered."/>
     </StackPanel>
   </StackPanel>
 </Window>
@@ -11868,13 +12521,6 @@ function Set-ConsoleWindowVisible {
     catch { Write-Verbose ('Console window not changed: {0}' -f $_.Exception.Message) }
 }
 
-function ConvertTo-ArgumentText {
-    # One command-line argument, quoted the way Windows programs take it apart again
-    param([string]$Value)
-    $escaped = $Value -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1'
-    return '"' + $escaped + '"'
-}
-
 function Add-GuiLogLine {
     param([string]$Text, [string]$Color = 'Gray', [switch]$Heading)
     $brush = $Gui.Brushes[$Color]
@@ -12048,10 +12694,10 @@ function Read-AiDialogChoice {
 
 function Show-UpdateDialog {
     # The question that comes before the window when a newer version is published: Update
-    # now, or Not now. Returns Yes, No, or None when nobody answered within -Seconds; the
-    # installed version then runs, as it does for someone who is not there. -From is where
-    # the new version comes from.
-    param([string]$Installed, [string]$Published, [string]$From, [int]$Seconds)
+    # now, Not now, or Skip this version. Returns Yes, No, Skip, or None when nobody
+    # answered within -Seconds; the installed version then runs, as it does for someone who
+    # is not there. -From is where the new version comes from, -Notes what is new in it.
+    param([string]$Installed, [string]$Published, [string]$From, [int]$Seconds, [string[]]$Notes = @())
     [xml]$xaml = $WindowNewVersionXaml
     $dialog = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
     $ui = @{}
@@ -12064,7 +12710,12 @@ function Show-UpdateDialog {
     $timer.Interval = [timespan]::FromMilliseconds(250)
     $script:UpdateDialog = @{ Window = $dialog; Ui = $ui; Timer = $timer; Answer = 'No'; Until = (Get-Date).AddSeconds($Seconds) }
     $ui.txtUpdateVersions.Text = ('Published: {0}' + [Environment]::NewLine + 'Installed here: {1}') -f $Published, $Installed
-    $ui.txtUpdateHow.Text = ('Update now downloads the new script from {0}, checks it against the SHA256 in the kit list, puts it in place of the installed one and starts it. Not now runs the installed version.' -f $From)
+    $news = @($Notes | Where-Object { $_ })
+    if ($news.Count -gt 0) {
+        $ui.txtUpdateNews.Text = (@($news | ForEach-Object { '{0} {1}' -f [char]0x2022, $_ }) -join [Environment]::NewLine)
+        $ui.pnlUpdateNews.Visibility = 'Visible'
+    }
+    $ui.txtUpdateHow.Text = ('Update now downloads the new script from {0}, checks it against the signed kit list (its SHA256), puts it in place of the installed one and starts it. Not now runs the installed version this time. Skip this version does the same and does not offer {1} again.' -f $From, $Published)
     $ui.txtUpdateCountdown.Text = ('Without an answer the installed version runs in {0} s.' -f $Seconds)
     $ui.btnUpdateNow.Add_Click({
             $UpdateDialog.Answer = 'Yes'
@@ -12072,6 +12723,10 @@ function Show-UpdateDialog {
         })
     $ui.btnUpdateLater.Add_Click({
             $UpdateDialog.Answer = 'No'
+            $UpdateDialog.Window.Close()
+        })
+    $ui.btnUpdateSkip.Add_Click({
+            $UpdateDialog.Answer = 'Skip'
             $UpdateDialog.Window.Close()
         })
     $timer.Add_Tick({
@@ -12755,19 +13410,42 @@ if ($SetAiKey -or $ForgetAiKey) {
 }
 # Is this the published version? Asked once, before anything else, by the copy that was
 # started: not by the engine the window runs. A newer version that was installed is started
-# in place of this one, and this copy ends with its exit code.
+# in place of this one, and this copy ends with its exit code. A copy that was started that
+# way (-UpdatedFrom) says first that it runs, and does not ask again.
 $useWindow = Test-GuiAvailable
 $UpdateState = $null
-if (-not $UiEvents -and -not $NoUpdateCheck) {
+if ($UpdatedFrom -and -not $UiEvents) {
+    Complete-UpdateStart
+    $UpdateState = Get-UpdatedNotice -From $UpdatedFrom -Installed $ScriptVersion
+    foreach ($line in $UpdateState.Lines) { Write-UpdateLine $line.Text $line.Color }
+}
+elseif (-not $UiEvents -and -not $NoUpdateCheck) {
     try {
         $UpdateState = Invoke-UpdateCheck -Window $useWindow
-        if ($UpdateState.Restart) { exit (Invoke-UpdatedScript -Path $UpdateState.Script) }
+        if ($UpdateState.Restart) {
+            $newCopy = Invoke-UpdatedScript -Path $UpdateState.Script
+            if ($newCopy.Started) { exit $newCopy.ExitCode }
+            # The new version did not get as far as its own start: the old one goes back
+            $UpdateState.Restart = $false
+            $why = if ($newCopy.Problem) { $newCopy.Problem } else { 'it ended with exit code {0} before it ran' -f $newCopy.ExitCode }
+            $undone = Restore-InstalledKit -Replaced $UpdateState.Saved.Replaced -Added $UpdateState.Saved.Added
+            $failure = if ($undone) {
+                # The script in memory still runs; the engine of the window would be the file
+                $useWindow = $false
+                'Version {0} was installed, but it did not start ({1}), and the installed version could not be put back ({2}). This run goes on in the console with version {3}, which is still in memory; install Win-Maint again afterwards.' -f $UpdateState.Published, $why, $undone, $ScriptVersion
+            }
+            else { 'Version {0} was installed, but it did not start ({1}). The installed version, {2}, was put back and runs now.' -f $UpdateState.Published, $why, $ScriptVersion }
+            Write-UpdateLine $failure 'Yellow'
+            $UpdateState.Lines.Add(@{ Text = $failure; Color = 'Yellow' })
+            $UpdateState.Note = $failure
+            $UpdateState.Short = ('version {0} did not start' -f $UpdateState.Published)
+        }
     }
     catch {
         # Whatever goes wrong here must not keep the maintenance from running
         $failure = 'The check for a newer version of Win-Maint failed ({0}). The run goes on with the installed version, {1}.' -f $_.Exception.Message, $ScriptVersion
         Write-UpdateLine $failure 'Yellow'
-        $UpdateState = @{ Action = 'Unreachable'; Published = ''; Note = $failure; Short = 'newest version not checked'; Restart = $false; Script = '' }
+        $UpdateState = @{ Action = 'Unreachable'; Published = ''; Note = $failure; Short = 'newest version not checked'; Restart = $false; Script = ''; Saved = $null }
         $UpdateState['Lines'] = New-Object System.Collections.Generic.List[object]
         $UpdateState.Lines.Add(@{ Text = $failure; Color = 'Yellow' })
     }
