@@ -1,7 +1,7 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.11.1",
+  "version": "2026.12.11.2",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 892395, "sha256": "50693ee7044a9d7450cb00ecd29df172c778406563df3e3aaa624145a259a125" }
+    { "name": "Win-Maint.ps1", "size": 921825, "sha256": "b5dc113e7ee306f5fc246fab827f6d9394175a002562df21bc8cc3d965f165be" }
   ]
 }
