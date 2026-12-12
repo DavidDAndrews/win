@@ -1,15 +1,13 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.12.2",
+  "version": "2026.12.12.3",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 997605, "sha256": "6c8885be5b72faff0596151de8767f235805cd4fb2e934b9f76d11d70c36ad7e" }
+    { "name": "Win-Maint.ps1", "size": 999823, "sha256": "05bcb87d095d1b1f46f55c14dc66d3e61328946a4c46e244f8a724ba8aaa57a9" }
   ],
   "notes": [
-    "Windows Update shows how far each update is while it is downloaded and installed, and says whether Windows is still at work when the figure stands still.",
-    "After the event logs were cleared, the next report lists only what happened since. -ReportAllEvents brings the older archives back into a report.",
-    "A run no longer writes warnings into PowerShell's own event log, and the report leaves out what Windows wrote about Win-Maint itself.",
-    "The PSWindowsUpdate module is no longer needed: updates are found, downloaded and installed through Windows' own update interface.",
-    "A run names the event logs that Windows does not let anyone clear."
+    "After a run clears the event logs, its own report no longer lists what it just cleared: only what was logged afterwards.",
+    "What a clearing took out stays saved in the work folder; -ReportAllEvents lists it in a report.",
+    "The report no longer lists the warnings PowerShell writes for the Windows modules Win-Maint loads (about 350 a run)."
   ],
-  "signature": "dStTGC+haVwAkulh8WdayvFxJmteS+qX8iVdy6LyE0aM3p3dli4GGN26ABvnbuEspEQIz67qoGSRxZkTCYEh5pa288rzIdYMh7E10ZCl9PNGBYtIFn5gruh1ChHnzFu5MT9JMkibcPCq+Y3YyeK9WXObiLdtMA33gtP9AYo3BH6BsU38PNPQnryu8dw/TzGPNrxDWaYBgGVn/wpig92zLsdeVWPnYzdbBHjHKlB2jTs8TlPqyoh3KbJG+OA0PRMV6e5HjSPLYNpD49ADb3EMEpzHY6OkxwAiNa5Cbiz6mk75iWimbcpGPFESYysioqYm0n4A9cUiO7glNZca0k9SgYq2dmW8OLiB3vQXJ5wWQ99cJqWXpQr6Iv51MskBmEb/u5vbGK37XceF3qOiVR+dqehAUOIxOMs1AGuS7CQjQW0bH/wL+4F0+JujCY07YnnPrxhQVR0SPk+LrNndFVcVfmVY6Js+nSeyG/J0eXGi5sSUBssefZwMpGcFmuYxEKbY"
+  "signature": "HEPyXsb69uU7AJkMAxX5npWgg0+Oq1qNEJOdvPxCabVd7y5SrejEiO27aGfjtl/uqGF0o/f64/mg1FQsa8wU7fILlCrfBvxxONJ5fmLMu/pGyfJm4NOuIFo5PMAy5ihGS+DvLCEmUUhj70nSuokt90HFLpbGvYFvk1kaFQ71Kt1VZvS1J1zmk1e37kLDCSJgxqbCYVUWe3lrIRvSZmSfjlqF+GzAUBDW/11HqNxYE7DywhI4BS5Cxkfq44mXLqgHs/sbjx3RXPA9I9qzk23G4R1nv2aa8zB5d22APwzczjO2J/iUTmSGRP6mC2q7uMc2TWnc+B+tNOlh2vMoC5/Nh3kPW7uOvJyKk3bqZ9vYjcSK4tfYjqhSX+YKQu/NlM9+sqFU1uGjPO4U1kkkdjV8Ndau6jRDvrmiu2T0QuCz2HR+rSqhs0LiTMZ8ti9LkPsBtHJZiJeYkrh/nCDKLJJgIEKBma29iVwF6CCP1ZS+G16EbhAdmKSOCUfC9CPlZz+0"
 }
