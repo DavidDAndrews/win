@@ -1,12 +1,15 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.12.1",
+  "version": "2026.12.12.2",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 969350, "sha256": "dab681d51e942f6051cc2bd20dad04d6811b8a8982060df4ccfc2bcd747600c3" }
+    { "name": "Win-Maint.ps1", "size": 997605, "sha256": "6c8885be5b72faff0596151de8767f235805cd4fb2e934b9f76d11d70c36ad7e" }
   ],
   "notes": [
-    "A Claude API key that is scoped to the whole organization works now: \"AI key\" and -SetAiKey take the ID of the workspace to use (-AiWorkspace for one run).",
-    "The key test says what such a key needs, and its messages no longer end in two full stops."
+    "Windows Update shows how far each update is while it is downloaded and installed, and says whether Windows is still at work when the figure stands still.",
+    "After the event logs were cleared, the next report lists only what happened since. -ReportAllEvents brings the older archives back into a report.",
+    "A run no longer writes warnings into PowerShell's own event log, and the report leaves out what Windows wrote about Win-Maint itself.",
+    "The PSWindowsUpdate module is no longer needed: updates are found, downloaded and installed through Windows' own update interface.",
+    "A run names the event logs that Windows does not let anyone clear."
   ],
-  "signature": "R5R5WFoc1ob/7xahNA+CBh3yyqJtZYoDG8ZGElZ7n5DLYHlpIWj3OLdEbKX5NIhq6DAVuOvIALtUxO/YpIn4kIgSKGTCv2pzSItLugMnPgCfcscj9b2xXx88j4I82bUOjQq2+EE8LP6y7EjjsJGrMHZDDMcipBZuOfEueuFL7zLvXsy07pZrEgPbwjxYR6gQfAwuwKD+Hj42TFjliWiZ6kajWIQk+Sxm1UDXXCnq9DDWPb2Y6MleqKeNdsVOyQ7U275EpeVM8Rjz0jumByhsNwt+QVNBW/C3pnTxZxnge9OyvUCRldDehMzGVfuPBYIuSF3WD+Otc7XVhqQEZIDHCG1u+nZRbP8Pu7zB7JLJt3KCLFubUTMeJ3HBR0OSFxPllPGP5c2KCmOxJk7nucj1YXIUjpRk8yNJRKlINo9FZkIo+y05RuGo1JR6paCIvOKFiZFHOnuXFqWfENRRCBsIReugyJHkFnlay89g4LbPXKxfYRgc+kb+txe/2eL0x8dV"
+  "signature": "dStTGC+haVwAkulh8WdayvFxJmteS+qX8iVdy6LyE0aM3p3dli4GGN26ABvnbuEspEQIz67qoGSRxZkTCYEh5pa288rzIdYMh7E10ZCl9PNGBYtIFn5gruh1ChHnzFu5MT9JMkibcPCq+Y3YyeK9WXObiLdtMA33gtP9AYo3BH6BsU38PNPQnryu8dw/TzGPNrxDWaYBgGVn/wpig92zLsdeVWPnYzdbBHjHKlB2jTs8TlPqyoh3KbJG+OA0PRMV6e5HjSPLYNpD49ADb3EMEpzHY6OkxwAiNa5Cbiz6mk75iWimbcpGPFESYysioqYm0n4A9cUiO7glNZca0k9SgYq2dmW8OLiB3vQXJ5wWQ99cJqWXpQr6Iv51MskBmEb/u5vbGK37XceF3qOiVR+dqehAUOIxOMs1AGuS7CQjQW0bH/wL+4F0+JujCY07YnnPrxhQVR0SPk+LrNndFVcVfmVY6Js+nSeyG/J0eXGi5sSUBssefZwMpGcFmuYxEKbY"
 }
