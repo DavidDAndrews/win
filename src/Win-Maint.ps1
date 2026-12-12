@@ -181,7 +181,8 @@
 .PARAMETER ReportAllEvents
     The report lists the events of every archive Win-Maint keeps in the work folder too.
     Without it the report lists the events since the event logs were last cleared by
-    Win-Maint: what they held before is in the report of the run that cleared them.
+    Win-Maint, this run's own clearing included: what a clearing took out of the logs is
+    saved in the work folder and not listed again.
 
 .PARAMETER SetAiKey
     Asks for the AI provider, its API key and its model, checks the key with the provider and
@@ -439,7 +440,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.2'
+$ScriptVersion = '2026.12.12.3'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -10177,28 +10178,27 @@ function Get-EventHistoryPlan {
     # Which of the archives Win-Maint keeps the report reads, and from when on an event
     # counts. -Archive: one entry for each run whose folder holds archived event logs (Name,
     # the folder's name, which is the run's date and time; Time, when that run exported its
-    # first log). -Current: the name of this run's folder. The report of a run lists what the
-    # logs held when that run cleared them, so the next report goes on from there: Since is
-    # the time of the newest clearing before this run, and of the archives only this run's
-    # own is read; Left is how many earlier ones are not. With -All every archive is read and
-    # every event counts. Pure.
+    # first log). -Current: the name of this run's folder. What a clearing took out of the
+    # logs is not listed again (the owner, 2026-12-12: "the historical logs should be gone
+    # after you try to clear them"): Since is the time of the newest clearing, this run's own
+    # included (Own says that it is this run's), and no archive is read; Left is how many are
+    # kept and not read. With -All every archive is read and every event counts. Pure.
     param([object[]]$Archive = @(), [string]$Current = '', [switch]$All)
-    $plan = @{ Read = @(); Since = $null; SinceRun = ''; Left = 0 }
+    $plan = @{ Read = @(); Since = $null; SinceRun = ''; Left = 0; Own = $false }
     $sorted = @($Archive | Where-Object { $_ -and $_.Name } | Sort-Object { [string]$_.Name } -Descending)
     if ($All) {
         $plan.Read = @($sorted | ForEach-Object { [string]$_.Name })
         return $plan
     }
-    $plan.Read = @($sorted | Where-Object { [string]$_.Name -eq $Current } | ForEach-Object { [string]$_.Name })
-    $earlier = @($sorted | Where-Object { [string]$_.Name -ne $Current })
-    $plan.Left = $earlier.Count
+    $plan.Left = $sorted.Count
     $newest = $null
-    foreach ($one in $earlier) {
+    foreach ($one in $sorted) {
         if ($one.Time -and ($null -eq $newest -or [datetime]$one.Time -gt [datetime]$newest.Time)) { $newest = $one }
     }
     if ($newest) {
         $plan.Since = [datetime]$newest.Time
         $plan.SinceRun = [string]$newest.Name
+        $plan.Own = ([string]$newest.Name -eq $Current)
     }
     return $plan
 }
@@ -10207,13 +10207,21 @@ function Test-OwnEvent {
     # Whether an event is one that Windows wrote about Win-Maint itself and not about the
     # machine. PowerShell keeps a record of this script's text (ID 4104, as a warning, for
     # any script that uses what it finds worth noting) and of commands that ended with an
-    # error (4100); they name the script. WMI notes every question it has no answer for
+    # error (4100); they name the script. It writes the same warning for every command of a
+    # Windows module the script loads (Storage, the network modules and others are made of
+    # generated commands: about 350 warnings in a run), and those name no script: they are
+    # known by the process that wrote them. WMI notes every question it has no answer for
     # (5858), with the process that asked: the questions of a run about what a machine may
     # not have. -Value: the event's data fields as texts; -Script: the file name of this
     # script; -ProcessId: the processes of this run and of the runs before it whose events
-    # are still in the logs. Pure.
-    param([string]$Provider, [int]$Id, [string[]]$Value = @(), [string]$Script = '', [int[]]$ProcessId = @())
-    if ($Provider -eq 'Microsoft-Windows-PowerShell' -and $Script) {
+    # are still in the logs; -EventProcess: the process that wrote the event. Pure.
+    param([string]$Provider, [int]$Id, [string[]]$Value = @(), [string]$Script = '', [int[]]$ProcessId = @(), [int]$EventProcess = 0)
+    if ($Provider -eq 'Microsoft-Windows-PowerShell') {
+        # Whatever PowerShell noted in a process of Win-Maint
+        if ($EventProcess -gt 0) {
+            foreach ($one in $ProcessId) { if ($one -gt 0 -and $one -eq $EventProcess) { return $true } }
+        }
+        if (-not $Script) { return $false }
         # 4104: [4] is the path of the script the text is from. 4100: [0] is the context,
         # with the command line of the host
         if ($Id -eq 4104 -and $Value.Count -gt 4) { return ([string]$Value[4]).EndsWith($Script, [StringComparison]::OrdinalIgnoreCase) }
@@ -10231,12 +10239,11 @@ function Get-ReportEventHistory {
     # The critical, error and warning events of this machine, grouped by kind (source, ID and
     # level) with how often, when first and last, and the newest message. Read from:
     #   1. the live event logs,
-    #   2. the archive of this run (<WorkFolder>\Logs\<run>\EventLogs: the Cleanup step
-    #      exports every log there before it clears it); with -ReportAllEvents the archives
-    #      of every earlier run too, newest run first,
+    #   2. with -ReportAllEvents, the archives of every run (<WorkFolder>\Logs\<run>\EventLogs:
+    #      the Cleanup step exports every log there before it clears it), newest run first,
     #   3. the archives Windows makes itself when a log is set to archive when full.
-    # Only events since the logs were last cleared by an earlier run count (see
-    # Get-EventHistoryPlan): the report of that run lists what they held before, and a log
+    # Only events since the logs were last cleared count, by this run or an earlier one (see
+    # Get-EventHistoryPlan): what a clearing took out is saved and not listed again, and a log
     # that Windows does not let anyone clear would otherwise show its old events for ever.
     # An event that is in two places is counted once. From the Security log only failed
     # sign-ins and account lockouts are read. What Windows wrote about Win-Maint itself is
@@ -10262,8 +10269,21 @@ function Get-ReportEventHistory {
     # the runs since the last clearing, each of which left its number in its log folder
     $mine = New-Object 'System.Collections.Generic.List[int]'
     $mine.Add($PID)
+    # The copy of the script that started this one is a process of the run too: the window,
+    # for its engine. Its start-up is in PowerShell's log like the engine's own.
+    $own = New-Object 'System.Collections.Generic.List[int]'
+    $own.Add($PID)
+    try {
+        $self = Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = {0}' -f $PID) -ErrorAction SilentlyContinue
+        $above = if ($self -and $self.ParentProcessId) { Get-CimInstance -ClassName Win32_Process -Filter ('ProcessId = {0}' -f $self.ParentProcessId) -ErrorAction SilentlyContinue }
+        if ($above -and ([string]$above.CommandLine).IndexOf($me, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $own.Add([int]$above.ProcessId)
+            $mine.Add([int]$above.ProcessId)
+        }
+    }
+    catch { Write-Verbose ('The process that started this one was not read: {0}' -f $_.Exception.Message) }
     # Added to the file: two runs in the same minute share a log folder
-    try { [IO.File]::AppendAllText((Join-Path $RunLogFolder $ReportRunFile), ([string]$PID + [Environment]::NewLine)) }
+    try { [IO.File]::AppendAllText((Join-Path $RunLogFolder $ReportRunFile), ((($own | ForEach-Object { [string]$_ }) -join [Environment]::NewLine) + [Environment]::NewLine)) }
     catch { Write-Verbose ('The number of this process was not noted: {0}' -f $_.Exception.Message) }
     foreach ($run in @(Get-ChildItem -LiteralPath (Join-Path $WorkFolder 'Logs') -Directory -ErrorAction SilentlyContinue)) {
         if ($plan.SinceRun -and [string]$run.Name -lt $plan.SinceRun) { continue }
@@ -10316,7 +10336,7 @@ function Get-ReportEventHistory {
                     $provider = [string]$record.ProviderName
                     if ($provider -eq 'Microsoft-Windows-PowerShell' -or $provider -eq 'Microsoft-Windows-WMI-Activity') {
                         $values = @($record.Properties | ForEach-Object { [string]$_.Value })
-                        if (Test-OwnEvent -Provider $provider -Id ([int]$record.Id) -Value $values -Script $me -ProcessId $mine.ToArray()) { $state.Own++; continue }
+                        if (Test-OwnEvent -Provider $provider -Id ([int]$record.Id) -Value $values -Script $me -ProcessId $mine.ToArray() -EventProcess ([int]$record.ProcessId)) { $state.Own++; continue }
                     }
                     $key = '{0}|{1}|{2}' -f $provider, $record.Id, $level
                     $group = $groups[$key]
@@ -10394,8 +10414,7 @@ function Get-ReportEventHistory {
     }
     & $total 'Live event logs' $parts.ToArray()
 
-    # 2. Win-Maint's own archives: this run's, or with -ReportAllEvents all of them, newest
-    # run first
+    # 2. Win-Maint's own archives, with -ReportAllEvents only: all of them, newest run first
     $skipped = 0
     foreach ($run in @($kept.ToArray() | Where-Object { $_.Name -in $plan.Read } | Sort-Object Name -Descending)) {
         if ($state.TimedOut) { $skipped++; continue }
@@ -10425,12 +10444,15 @@ function Get-ReportEventHistory {
         }
     }
 
-    if ($since) {
-        $notes.Add(('Listed are the events since {0}: Win-Maint cleared the event logs then, and the report of that run lists what they held before. {1} earlier archive(s) are kept under {2}; -ReportAllEvents lists their events here too.' -f (Format-ReportDate $since), $plan.Left, (Join-Path $WorkFolder 'Logs')))
+    if ($since -and $plan.Own) {
+        $notes.Add(('Listed are the events since {0}: this run saved the event logs and cleared them then. What they held before is not listed; it is kept under {1} ({2} archive(s) in all), and -ReportAllEvents lists it.' -f (Format-ReportDate $since), (Join-Path $WorkFolder 'Logs'), $plan.Left))
+    }
+    elseif ($since) {
+        $notes.Add(('Listed are the events since {0}: Win-Maint saved the event logs and cleared them then. What they held before is not listed; {1} archive(s) are kept under {2}, and -ReportAllEvents lists their events here too.' -f (Format-ReportDate $since), $plan.Left, (Join-Path $WorkFolder 'Logs')))
     }
     elseif ($ReportAllEvents -and $kept.Count -gt 0) { $notes.Add('Every archive Win-Maint keeps was read (-ReportAllEvents), so events from before the event logs were last cleared are listed too.') }
     if ($state.Own -gt 0) {
-        $notes.Add(('{0:N0} event(s) that Windows wrote about Win-Maint itself are left out: the record PowerShell keeps of this script''s text and commands, and what its runs asked WMI that the machine has no answer for.' -f $state.Own))
+        $notes.Add(('{0:N0} event(s) that Windows wrote about Win-Maint itself are left out: the record PowerShell keeps of this script''s text and commands and of the Windows modules it loads, and what its runs asked WMI that the machine has no answer for.' -f $state.Own))
     }
     $notes.Add('From the Security log only failed sign-ins (4625) and account lockouts (4740) are read; they are counted as warnings.')
     if ($state.TimedOut) {
@@ -10445,7 +10467,7 @@ function Get-ReportEventHistory {
     return @{
         Groups = $listed; Counts = $counts; Days = $days; More = ($all.Count - $listed.Count); FilesRead = $state.Files
         First = $state.First; Last = $state.Last; Sources = $sources.ToArray(); Notes = $notes.ToArray()
-        Since = $since; SinceRun = $plan.SinceRun; Left = $plan.Left; All = [bool]$ReportAllEvents
+        Since = $since; SinceRun = $plan.SinceRun; Left = $plan.Left; All = [bool]$ReportAllEvents; Own = [bool]$plan.Own
     }
 }
 
@@ -11338,13 +11360,16 @@ function Get-EventHistoryLead {
     # -History is what Get-ReportEventHistory returned. Pure.
     param($History)
     $same = 'The same event is listed once, with how often it happened.'
+    if ($History -and $History.Since -and $History.Own) {
+        return ('The critical, error and warning events of this machine since {0}, when this run cleared the event logs: from the live event logs and from archives Windows made itself. {1} What the logs held before was saved and is not listed here.' -f (Format-ReportDate $History.Since), $same)
+    }
     if ($History -and $History.Since) {
-        return ('The critical, error and warning events of this machine since {0}, when Win-Maint last cleared the event logs: from the live event logs, from what this run archived before it cleared them, and from archives Windows made itself. {1} What the logs held before is in the report of that run.' -f (Format-ReportDate $History.Since), $same)
+        return ('The critical, error and warning events of this machine since {0}, when Win-Maint last cleared the event logs: from the live event logs and from archives Windows made itself. {1} What the logs held before was saved by that run and is not listed here.' -f (Format-ReportDate $History.Since), $same)
     }
     if ($History -and $History.All) {
         return ('The critical, error and warning events of this machine: from the live event logs, from every archive Win-Maint keeps (each run saves the logs before it clears them) and from archives Windows made itself. {0}' -f $same)
     }
-    return ('The critical, error and warning events of this machine: from the live event logs, from what this run archived before it cleared them, and from archives Windows made itself. {0}' -f $same)
+    return ('The critical, error and warning events of this machine: from the live event logs and from archives Windows made itself. {0}' -f $same)
 }
 
 function Get-ReportOptionText {

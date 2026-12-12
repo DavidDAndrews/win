@@ -261,11 +261,12 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
 - **Event history**: the critical, error and warning events since Win-Maint last cleared the
   event logs: totals, a chart of the events over time, the sources and the logs with the most
   events, and the events grouped by kind with how often, first and last time, and a description.
-  A run that clears the logs lists what they held (it reads its own archive of them), and the
-  next report goes on from there, so an error that was cleared does not come back in every
-  later report. The archives stay on disk, and `-ReportAllEvents` lists the events of all of
-  them again. What Windows wrote about Win-Maint itself is left out: PowerShell's record of the
-  script's text and commands, and what a run asked WMI that the machine has no answer for.
+  What a clearing took out of the logs is not listed again: a run that clears the logs lists
+  only what was logged after it cleared them, and a later report goes on from the newest
+  clearing. The logs are saved before they are cleared, the archives stay on disk, and
+  `-ReportAllEvents` lists the events of all of them again. What Windows wrote about Win-Maint itself is left out: PowerShell's record of the
+  script's text and commands and of the Windows modules it loads, and what a run asked WMI
+  that the machine has no answer for.
   More than 300 events (by source and ID) that are common on Windows machines have a
   description, 123 of them in all, built into the script so that they are there offline: what
   the event means, the technical detail, recommendations and what to do. Every other event gets the general description, with the

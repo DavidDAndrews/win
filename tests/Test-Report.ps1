@@ -951,7 +951,7 @@ Test-Equal 'an event text: an option without a value keeps what follows' 'x -AiW
 Test-Equal 'an event text: any other text stays as it is' 'The service stopped (code 5) at -12 degrees.' (ConvertTo-OptionSafeText 'The service stopped (code 5) at -12 degrees.')
 Test-Equal 'an event text: nothing gives nothing' '' (ConvertTo-OptionSafeText '')
 
-# The events a report lists: those since the event logs were last cleared by an earlier run
+# The events a report lists: those since the event logs were last cleared, by this run or an earlier one
 $t1 = [datetime]'2026-11-01 08:00:10'; $t2 = [datetime]'2026-11-20 09:30:05'; $t3 = [datetime]'2026-12-12 01:15:40'
 $archives = @(
     [pscustomobject]@{ Name = '2026-11-20_0930'; Time = $t2 }
@@ -959,18 +959,21 @@ $archives = @(
     [pscustomobject]@{ Name = '2026-11-01_0800'; Time = $t1 }
 )
 $plan = Get-EventHistoryPlan -Archive $archives -Current '2026-12-12_0115'
-Test-Equal 'events: a run that cleared the logs reads its own archive, and counts from the clearing before it' '2026-12-12_0115|2026-11-20 09:30:05|2026-11-20_0930|2' ((($plan.Read -join ','), $plan.Since.ToString('yyyy-MM-dd HH:mm:ss'), $plan.SinceRun, $plan.Left) -join '|')
+Test-Equal 'events: a run that cleared the logs reads no archive, and counts from its own clearing' '|2026-12-12 01:15:40|2026-12-12_0115|3|True' ((($plan.Read -join ','), $plan.Since.ToString('yyyy-MM-dd HH:mm:ss'), $plan.SinceRun, $plan.Left, $plan.Own) -join '|')
 $plan = Get-EventHistoryPlan -Archive $archives -Current '2026-12-20_1000'
-Test-Equal 'events: a run that cleared nothing reads no archive, and counts from the newest clearing' '|2026-12-12 01:15:40|2026-12-12_0115|3' ((($plan.Read -join ','), $plan.Since.ToString('yyyy-MM-dd HH:mm:ss'), $plan.SinceRun, $plan.Left) -join '|')
+Test-Equal 'events: a run that cleared nothing reads no archive, and counts from the newest clearing' '|2026-12-12 01:15:40|2026-12-12_0115|3|False' ((($plan.Read -join ','), $plan.Since.ToString('yyyy-MM-dd HH:mm:ss'), $plan.SinceRun, $plan.Left, $plan.Own) -join '|')
 $plan = Get-EventHistoryPlan -Archive @($archives[1]) -Current '2026-12-12_0115'
-Test-That 'events: the first run that clears counts everything' (($plan.Read -join ',') -eq '2026-12-12_0115' -and $null -eq $plan.Since -and $plan.Left -eq 0)
+Test-That 'events: the first run that clears counts from its own clearing too' ($plan.Read.Count -eq 0 -and $plan.Since -eq $t3 -and $plan.Left -eq 1 -and $plan.Own)
+$plan = Get-EventHistoryPlan -Archive @($archives[0], $archives[2]) -Current '2026-11-01_0800'
+Test-That 'events: an older run folder does not make a newer clearing its own' ($plan.Since -eq $t2 -and $plan.SinceRun -eq '2026-11-20_0930' -and -not $plan.Own)
 $plan = Get-EventHistoryPlan -Archive @() -Current '2026-12-12_0115'
-Test-That 'events: no archives, no limit' ($plan.Read.Count -eq 0 -and $null -eq $plan.Since -and $plan.Left -eq 0 -and $plan.SinceRun -eq '')
+Test-That 'events: no archives, no limit' ($plan.Read.Count -eq 0 -and $null -eq $plan.Since -and $plan.Left -eq 0 -and $plan.SinceRun -eq '' -and -not $plan.Own)
 $plan = Get-EventHistoryPlan -Archive $archives -Current '2026-12-12_0115' -All
 Test-Equal 'events: -ReportAllEvents reads every archive, newest first, and counts everything' '2026-12-12_0115,2026-11-20_0930,2026-11-01_0800||0' ((($plan.Read -join ','), [string]$plan.Since, $plan.Left) -join '|')
-Test-That 'events: the lead says since when' ((Get-EventHistoryLead @{ Since = $t3 }) -match 'since 2026-12-12 01:15, when Win-Maint last cleared the event logs' -and (Get-EventHistoryLead @{ Since = $t3 }) -match 'report of that run')
+Test-That 'events: the lead says since when' ((Get-EventHistoryLead @{ Since = $t3 }) -match 'since 2026-12-12 01:15, when Win-Maint last cleared the event logs' -and (Get-EventHistoryLead @{ Since = $t3 }) -match 'saved by that run and is not listed here')
+Test-That 'events: the lead of a run that cleared the logs itself' ((Get-EventHistoryLead @{ Since = $t3; Own = $true }) -match 'since 2026-12-12 01:15, when this run cleared the event logs' -and (Get-EventHistoryLead @{ Since = $t3; Own = $true }) -notmatch 'what this run archived')
 Test-That 'events: the lead of a report with every archive' ((Get-EventHistoryLead @{ All = $true }) -match 'every archive Win-Maint keeps')
-Test-That 'events: the lead without an earlier clearing' ((Get-EventHistoryLead @{}) -match 'what this run archived' -and (Get-EventHistoryLead $null) -notmatch 'since')
+Test-That 'events: the lead without a clearing' ((Get-EventHistoryLead @{}) -match 'from the live event logs and from archives Windows made itself' -and (Get-EventHistoryLead $null) -notmatch 'since')
 # What Windows wrote about Win-Maint itself is not the machine's news
 $block = @('1', '4', 'function x { }', '520ff929-6bd1-4289-934e-760e33985891', 'C:\Win-Maint\Win-Maint.ps1')
 Test-That 'own event: the record of this script''s text' (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value $block -Script 'win-maint.ps1' -ProcessId 4321)
@@ -979,6 +982,9 @@ $context = "        Severity = Warning`r`n        Host Application = powershell.
 Test-That 'own event: an error of a command of this script' (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4100 -Value @($context, '', 'Error Message = System error.') -Script 'Win-Maint.ps1')
 Test-That 'own event: not an error of another host' (-not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4100 -Value @('Host Application = powershell.exe -File C:\Tools\Backup.ps1', '', 'x') -Script 'Win-Maint.ps1'))
 $asked = @('{00000000-0000-0000-0000-000000000000}', 'PC', 'NT AUTHORITY\SYSTEM', '4321', 'Unknown', 'Start IWbemServices::CreateInstanceEnum - root\wmi : MSStorageDriver_FailurePredictStatus', '-2147217396', 'Unknown')
+Test-That 'own event: a command of a Windows module the run loaded, by the process that wrote it' (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @('1', '1', 'function Get-Volume { }', 'id', '') -Script 'Win-Maint.ps1' -ProcessId 100, 4321 -EventProcess 4321)
+Test-That 'own event: not what PowerShell noted in another process, and not without a process' (-not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @('1', '1', 'function Get-Volume { }', 'id', '') -Script 'Win-Maint.ps1' -ProcessId 100, 4321 -EventProcess 999) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @('1', '1', 'x', 'id', '') -Script 'Win-Maint.ps1' -ProcessId 4321) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @('1', '1', 'x', 'id', '') -Script 'Win-Maint.ps1' -ProcessId 0 -EventProcess 0))
+Test-That 'own event: another source is not left out for its process alone' (-not (Test-OwnEvent -Provider 'Service Control Manager' -Id 7000 -Value @('x') -Script 'Win-Maint.ps1' -ProcessId 4321 -EventProcess 4321))
 Test-That 'own event: what this run asked WMI' (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -Script 'Win-Maint.ps1' -ProcessId 4321)
 Test-That 'own event: and what an earlier run asked' ((Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId 100, 4321, 7) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId @()) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId 0))
 Test-That 'own event: not what another process asked, and not another event' (-not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -Script 'Win-Maint.ps1' -ProcessId 999) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5857 -Value $asked -ProcessId 4321) -and -not (Test-OwnEvent -Provider 'Service Control Manager' -Id 7031 -Value $block -Script 'Win-Maint.ps1' -ProcessId 4321) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @() -Script 'Win-Maint.ps1'))

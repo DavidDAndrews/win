@@ -1,6 +1,4 @@
-2026.12.12.2
-- Windows Update shows how far each update is while it is downloaded and installed, and says whether Windows is still at work when the figure stands still.
-- After the event logs were cleared, the next report lists only what happened since. -ReportAllEvents brings the older archives back into a report.
-- A run no longer writes warnings into PowerShell's own event log, and the report leaves out what Windows wrote about Win-Maint itself.
-- The PSWindowsUpdate module is no longer needed: updates are found, downloaded and installed through Windows' own update interface.
-- A run names the event logs that Windows does not let anyone clear.
+2026.12.12.3
+- After a run clears the event logs, its own report no longer lists what it just cleared: only what was logged afterwards.
+- What a clearing took out stays saved in the work folder; -ReportAllEvents lists it in a report.
+- The report no longer lists the warnings PowerShell writes for the Windows modules Win-Maint loads (about 350 a run).
