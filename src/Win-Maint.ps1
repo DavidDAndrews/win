@@ -203,6 +203,12 @@
     for the provider Other; for the others only to go through a gateway. It must be https,
     or http on this machine itself.
 
+.PARAMETER AiWorkspace
+    For Claude only, and only with an API key that is scoped to the whole organization and
+    not to one workspace: the ID of the workspace the requests use. It starts with wrkspc_
+    and is in the ID column of the Workspaces page in the Claude Console. Without it the ID
+    stored with the key is used ("AI key" in the window, or -SetAiKey).
+
 .PARAMETER AiEvents
     All: every kind of event is described by the AI provider (the default). Missing: only the
     kinds the report has no built-in description for.
@@ -311,6 +317,7 @@ param(
     [string]$AiProvider = '',
     [string]$AiModel = '',
     [string]$AiEndpoint = '',
+    [string]$AiWorkspace = '',
     [ValidateSet('', 'All', 'Missing')][string]$AiEvents = '',
     [switch]$SetAiKey,
     [switch]$ForgetAiKey,
@@ -425,7 +432,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.11.3'
+$ScriptVersion = '2026.12.12.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -9801,6 +9808,16 @@ function Get-ReportDiskUse {
     }
 }
 
+function ConvertTo-OptionSafeText {
+    # A text without the values of the options of this script that a report names and does
+    # not show (see Get-ReportOptionText): the share link, the addresses and the workspace
+    # ID. An event of PowerShell's own log holds the command line of the run that wrote it,
+    # and so can the text of any other event. Pure.
+    param([string]$Text)
+    if (-not $Text) { return '' }
+    return [regex]::Replace($Text, '(?i)(-(?:IsoShareUrl|UpdateSource|AiEndpoint|AiWorkspace))(?:\s+|:)(?:"[^"]*"|''[^'']*''|[^\s-]\S*)', '$1 (not shown)')
+}
+
 function Get-ReportEventHistory {
     # The critical, error and warning events of this machine, grouped by kind (source, ID and
     # level) with how often, when first and last, and the newest message. Read from:
@@ -9868,6 +9885,8 @@ function Get-ReportEventHistory {
                             try { $message = (@($record.Properties | ForEach-Object { [string]$_.Value }) | Where-Object { $_ }) -join '; ' }
                             catch { Write-Verbose ('No event data for {0} {1}: {2}' -f $provider, $record.Id, $_.Exception.Message) }
                         }
+                        # The command line of a run of this script may be in it
+                        $message = ConvertTo-OptionSafeText $message
                         if ($message.Length -gt 1500) { $message = $message.Substring(0, 1500) + ' ...' }
                         if ($message) { $group.Message = $message }
                     }
@@ -9988,6 +10007,9 @@ function Add-ReportProblem {
 #     and kept in %ProgramData%\Win-Maint\ai.json, sealed with Windows' data protection for
 #     this machine, in a folder only administrators and the system may read. It is never in a
 #     report, a log, the transcript or a command line.
+#   - A Claude key that is scoped to the whole organization, not to one workspace, is taken
+#     only with the ID of the workspace to use (the anthropic-workspace-id header). The ID is
+#     stored beside the key, or given with -AiWorkspace; it is not a secret.
 #   - What is sent: for each kind of event its log, source, ID, level, count and the text of
 #     its newest occurrence, after ConvertTo-AiSafeText took out the names, addresses and
 #     identifiers of this machine. Nothing else of the report is sent.
@@ -10012,15 +10034,26 @@ function Test-AiEndpoint {
     return ($address.Scheme -eq 'http' -and $address.Host -in 'localhost', '127.0.0.1', '[::1]', '::1')
 }
 
+function Test-AiWorkspace {
+    # Whether a text has the form of a workspace ID of the Claude API: wrkspc_ and then
+    # letters, digits, _ or -. It goes into a request header, so nothing else is let
+    # through; a workspace's name is not its ID. Pure.
+    param([string]$Id)
+    return ($Id -cmatch '^wrkspc_[A-Za-z0-9_-]{4,120}$')
+}
+
 function Resolve-AiChoice {
     # Which provider, model, address and key a lookup uses. Without one it returns only Reason,
     # why there is no lookup. Pure: -Stored is what Read-AiSetting gave, with the keys opened
     # (Secrets in plain text), -Environment the variables that can hold a key. What is given
     # on the command line comes first, then what is stored, then the provider's own values.
-    param([string]$Provider = '', [string]$Model = '', [string]$Endpoint = '', [string]$Events = '', [hashtable]$Stored = @{}, [hashtable]$Environment = @{})
+    # Workspace is the ID a Claude key for the whole organization needs: the one given, or
+    # the one stored with the stored key ('' for every other key and provider).
+    param([string]$Provider = '', [string]$Model = '', [string]$Endpoint = '', [string]$Events = '', [hashtable]$Stored = @{}, [hashtable]$Environment = @{}, [string]$Workspace = '')
     $secrets = if ($Stored.Secrets) { $Stored.Secrets } else { @{} }
     $models = if ($Stored.Models) { $Stored.Models } else { @{} }
     $endpoints = if ($Stored.Endpoints) { $Stored.Endpoints } else { @{} }
+    $spaces = if ($Stored.Workspaces) { $Stored.Workspaces } else { @{} }
     $name = $Provider
     if (-not $name) { $name = [string]$Stored.Provider }
     if (-not $name) {
@@ -10051,12 +10084,19 @@ function Resolve-AiChoice {
     $address = $address.Trim().TrimEnd('/')
     if (-not $address) { return @{ Reason = ('no address is given for {0} (-AiEndpoint)' -f $name) } }
     if (-not (Test-AiEndpoint $address)) { return @{ Reason = 'the address of the AI service must start with https:// (http:// only for a service on this machine)' } }
+    $space = ''
+    if ($definition.Kind -eq 'anthropic') {
+        $space = $Workspace.Trim()
+        # The stored ID belongs to the stored key, not to one from the environment
+        if (-not $space -and $from -eq 'stored') { $space = ([string]$spaces[$name]).Trim() }
+        if ($space -and -not (Test-AiWorkspace $space)) { return @{ Reason = 'the workspace ID must start with wrkspc_ (it is in the ID column of the Workspaces page in the Claude Console, and is not the name of the workspace)' } }
+    }
     $scope = $Events
     if (-not $scope) { $scope = [string]$Stored.Events }
     if ($scope -ne 'Missing') { $scope = 'All' }
     return @{
         Name = $name; Label = $(if ($name -eq 'Other') { 'The AI service' } else { $name }); Kind = $definition.Kind; Assistant = $definition.Assistant
-        Endpoint = $address; Model = $chosenModel; Key = $key.Trim(); KeyFrom = $from; Events = $scope; Reason = ''
+        Endpoint = $address; Model = $chosenModel; Key = $key.Trim(); KeyFrom = $from; Workspace = $space; Events = $scope; Reason = ''
     }
 }
 
@@ -10116,6 +10156,8 @@ function New-AiRequest {
     if ($Choice.Kind -eq 'anthropic') {
         $headers['x-api-key'] = $Choice.Key
         $headers['anthropic-version'] = $AiAnthropicVersion
+        # A key for the whole organization says which workspace the request is for
+        if ($Choice.Workspace) { $headers['anthropic-workspace-id'] = [string]$Choice.Workspace }
         $body = [ordered]@{ model = $Choice.Model; max_tokens = 16000; system = $System; messages = @(@{ role = 'user'; content = $User }) }
         if (-not $Bare) {
             $body['output_config'] = @{ effort = 'medium'; format = @{ type = 'json_schema'; schema = $AiAnswerSchema } }
@@ -10317,17 +10359,18 @@ function Unprotect-AiSecret {
 
 function Read-AiSetting {
     # What is stored for the AI lookups: Provider (the chosen one), Events (All or Missing)
-    # and, by provider name, Secrets (the keys, still sealed), Models and Endpoints. Empty
-    # when nothing is stored or the file cannot be read. -Open opens the keys.
+    # and, by provider name, Secrets (the keys, still sealed), Models, Endpoints and
+    # Workspaces (the workspace ID of a key for the whole organization). Empty when nothing
+    # is stored or the file cannot be read. -Open opens the keys.
     param([switch]$Open)
-    $settings = @{ Provider = ''; Events = ''; Secrets = @{}; Models = @{}; Endpoints = @{} }
+    $settings = @{ Provider = ''; Events = ''; Secrets = @{}; Models = @{}; Endpoints = @{}; Workspaces = @{} }
     $path = Get-AiSettingsPath
     if (-not (Test-Path -LiteralPath $path)) { return $settings }
     try {
         $stored = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($path)) -ErrorAction Stop
         if ($stored.Provider) { $settings.Provider = [string]$stored.Provider }
         if ($stored.Events) { $settings.Events = [string]$stored.Events }
-        foreach ($part in 'Secrets', 'Models', 'Endpoints') {
+        foreach ($part in 'Secrets', 'Models', 'Endpoints', 'Workspaces') {
             $values = $stored.$part
             if ($null -eq $values) { continue }
             foreach ($property in $values.PSObject.Properties) {
@@ -10352,6 +10395,7 @@ function Save-AiSetting {
     $stored = [ordered]@{
         Provider = [string]$Settings.Provider; Events = [string]$Settings.Events
         Secrets = $Settings.Secrets; Models = $Settings.Models; Endpoints = $Settings.Endpoints
+        Workspaces = $(if ($Settings.Workspaces) { $Settings.Workspaces } else { @{} })
     }
     [IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $stored -Depth 4), (New-Object Text.UTF8Encoding($false)))
 }
@@ -10365,7 +10409,7 @@ function Get-AiChoice {
         $value = [Environment]::GetEnvironmentVariable($variable)
         if ($value) { $environment[$variable] = $value }
     }
-    return (Resolve-AiChoice -Provider $AiProvider -Model $AiModel -Endpoint $AiEndpoint -Events $AiEvents -Stored (Read-AiSetting -Open) -Environment $environment)
+    return (Resolve-AiChoice -Provider $AiProvider -Model $AiModel -Endpoint $AiEndpoint -Events $AiEvents -Stored (Read-AiSetting -Open) -Environment $environment -Workspace $AiWorkspace)
 }
 
 function New-AiClient {
@@ -10428,6 +10472,8 @@ function Get-AiModelRequest {
 
 function ConvertFrom-AiModelList {
     # What a provider answered to Get-AiModelRequest: Ok, Message and Models (their names).
+    # NeedsWorkspace is set when the key is one for the whole organization and the request
+    # named no workspace: the service then answers 400 and asks for its workspace header.
     # Pure.
     param([int]$Status, [string]$Body)
     $names = New-Object System.Collections.Generic.List[string]
@@ -10443,7 +10489,14 @@ function ConvertFrom-AiModelList {
         return @{ Ok = $true; Message = ('The key is accepted. The service lists {0} model(s).' -f $names.Count); Models = $names.ToArray() }
     }
     if ($Status -eq 0) { return @{ Ok = $false; Message = ('The service could not be reached: {0}' -f $Body); Models = @() } }
-    $said = (ConvertFrom-AiResponse -Kind 'openai' -Status $Status -Body $Body).Problem
+    # What the service said, without the full stop it may end with: one follows here
+    $said = ([string](ConvertFrom-AiResponse -Kind 'openai' -Status $Status -Body $Body).Problem).TrimEnd('.', ' ')
+    if ($Status -eq 400 -and $Body -match 'not scoped to a workspace|must include the anthropic-workspace-id') {
+        return @{
+            Ok = $false; NeedsWorkspace = $true; Models = @()
+            Message = 'This key is for the whole organization, not for one workspace, so the service has to be told which workspace to use. Give the ID of that workspace as the Workspace ID (in the window under "AI key", on the command line with -AiWorkspace). It starts with wrkspc_ and is in the ID column of the Workspaces page in the Claude Console. A key that is scoped to one workspace needs none.'
+        }
+    }
     if ($Status -in 401, 403) { return @{ Ok = $false; Message = ('The key was not accepted ({0}).' -f $said); Models = @() } }
     return @{ Ok = $false; Message = ('The key could not be checked: {0}.' -f $said); Models = @() }
 }
@@ -10541,7 +10594,7 @@ function Invoke-AiLookup {
     # learned and its built-in descriptions.
     Set-UiProgress -Activity ('Asking {0} about the events' -f $Choice.Label) -Status 'Connecting'
     $check = Test-AiKey -Choice $Choice -Seconds 20
-    if ($check.Status -eq 0 -or $check.Status -in 401, 403) {
+    if ($check.Status -eq 0 -or $check.Status -in 401, 403 -or $check.NeedsWorkspace) {
         # Nobody was asked, so these events wait for a later run
         $result.Waiting = [int]$result.Waiting + $todo.Count
         $result.Asked = 0
@@ -10700,7 +10753,7 @@ function Invoke-ReportAiLookup {
         if ($why -match 'no API key') { $why += '; -SetAiKey, or "AI key" in the window, stores one' }
         # Asked for on the command line and not possible: say so in the run too, not only in
         # the report
-        if ($AiProvider -or $AiModel -or $AiEndpoint) { Write-Info ('No AI provider is asked about the events: {0}.' -f $why) Yellow }
+        if ($AiProvider -or $AiModel -or $AiEndpoint -or $AiWorkspace) { Write-Info ('No AI provider is asked about the events: {0}.' -f $why) Yellow }
         return @{ Off = $why; Items = @{} }
     }
     if ($Group.Count -eq 0) { return @{ Off = 'the event history holds no events'; Items = @{} } }
@@ -10750,6 +10803,9 @@ function Invoke-AiKeySetup {
     }
     $secure = Read-Host ('API key for {0} (it is not shown{1})' -f $definition.Label, $(if ($settings.Secrets[$name]) { '; Enter alone keeps the stored one' } else { '' })) -AsSecureString
     $key = (New-Object Net.NetworkCredential('', $secure)).Password.Trim()
+    # The workspace ID belongs to a key: the one given, or the one stored with a key that is kept
+    $space = $AiWorkspace.Trim()
+    if (-not $space -and -not $key) { $space = [string]$settings.Workspaces[$name] }
     $sealed = if ($key) { Protect-AiSecret $key } else { [string]$settings.Secrets[$name] }
     if (-not $key) { $key = Unprotect-AiSecret $sealed }
     if (-not $key) { Write-Host 'No key was given: nothing is stored.' -ForegroundColor Yellow; return }
@@ -10764,12 +10820,20 @@ function Invoke-AiKeySetup {
         $typed = (Read-Host 'Ask about (A)ll events, or only those (W)ithout a built-in description? [A]').Trim()
         $scope = if ($typed -match '^[Ww]') { 'Missing' } else { 'All' }
     }
-    $stored = @{ Provider = $name; Events = $scope; Secrets = @{ $name = $key }; Models = @{ $name = $model }; Endpoints = @{ $name = $address } }
-    $choice = Resolve-AiChoice -Provider $name -Stored $stored
-    if ($choice.Reason) { Write-Host ('Nothing is stored: {0}.' -f $choice.Reason) -ForegroundColor Yellow; return }
-    Write-Host 'Checking the key with the provider...'
-    $test = Test-AiKey -Choice $choice
-    Write-Host ('  {0}' -f $test.Message) -ForegroundColor $(if ($test.Ok) { 'Green' } else { 'Yellow' })
+    while ($true) {
+        $stored = @{ Provider = $name; Events = $scope; Secrets = @{ $name = $key }; Models = @{ $name = $model }; Endpoints = @{ $name = $address }; Workspaces = @{ $name = $space } }
+        $choice = Resolve-AiChoice -Provider $name -Stored $stored
+        if ($choice.Reason) { Write-Host ('Nothing is stored: {0}.' -f $choice.Reason) -ForegroundColor Yellow; return }
+        Write-Host 'Checking the key with the provider...'
+        $test = Test-AiKey -Choice $choice
+        Write-Host ('  {0}' -f $test.Message) -ForegroundColor $(if ($test.Ok) { 'Green' } else { 'Yellow' })
+        if (-not $test.NeedsWorkspace) { break }
+        # A key for the whole organization: which workspace is it to use?
+        $typed = (Read-Host 'Workspace ID, wrkspc_... (Enter alone goes on without one)').Trim()
+        while ($typed -and -not (Test-AiWorkspace $typed)) { $typed = (Read-Host 'That is not a workspace ID: it starts with wrkspc_. Workspace ID (Enter alone goes on without one)').Trim() }
+        if (-not $typed) { break }
+        $space = $typed
+    }
     if ($test.Ok -and @($test.Models).Count -gt 0 -and $test.Models -notcontains $choice.Model) {
         Write-Host ('  The model {0} is not in its list. Some of what it lists: {1}' -f $choice.Model, (@($test.Models | Select-Object -First 12) -join ', ')) -ForegroundColor Yellow
     }
@@ -10779,8 +10843,9 @@ function Invoke-AiKeySetup {
     $settings.Secrets[$name] = $sealed
     $settings.Models[$name] = $choice.Model
     if (-not $definition.Endpoint -or $AiEndpoint) { $settings.Endpoints[$name] = $choice.Endpoint }
+    if ($choice.Workspace) { $settings.Workspaces[$name] = $choice.Workspace } else { $settings.Workspaces.Remove($name) }
     Save-AiSetting $settings
-    Write-Host ('Stored for this machine: {0}, model {1}. The key is in {2}, sealed, for administrators only.' -f $definition.Label, $choice.Model, (Get-AiSettingsPath)) -ForegroundColor Green
+    Write-Host ('Stored for this machine: {0}, model {1}{3}. The key is in {2}, sealed, for administrators only.' -f $definition.Label, $choice.Model, (Get-AiSettingsPath), $(if ($choice.Workspace) { ', workspace ' + $choice.Workspace } else { '' })) -ForegroundColor Green
     Write-Host 'The Report step asks it from now on. -NoAiLookup leaves it out of one run, -ForgetAiKey deletes the key.'
 }
 
@@ -10801,6 +10866,8 @@ function Invoke-AiKeyRemoval {
     if (-not $definition) { throw ('{0} is not a provider this script knows.' -f $AiProvider) }
     $settings = Read-AiSetting
     $settings.Secrets.Remove($definition.Name)
+    # The workspace ID was that key's
+    $settings.Workspaces.Remove($definition.Name)
     if ($settings.Provider -eq $definition.Name) { $settings.Provider = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1) }
     Save-AiSetting $settings
     Write-Host ('The stored key for {0} is deleted.' -f $definition.Label) -ForegroundColor Green
@@ -10810,8 +10877,8 @@ function Get-ReportOptionText {
     # The options a run was given, as the report shows them: one text for each. Left out are
     # the switches the script passes to itself (the window to its engine, an installed copy
     # to the version it starts in its place); for the engine (-Engine) that includes
-    # -NoCountdown and -NoRestart, which the window adds. The share link and the addresses
-    # are named, not shown: a report gets passed around. Pure.
+    # -NoCountdown and -NoRestart, which the window adds. The share link, the addresses and
+    # the workspace ID are named, not shown: a report gets passed around. Pure.
     param($Bound, [bool]$Engine)
     $plumbing = @('UiEvents', 'UiRestart', 'UiUpdateNote', 'UpdatedFrom')
     if ($Engine) { $plumbing += 'NoCountdown', 'NoRestart' }
@@ -10826,6 +10893,7 @@ function Get-ReportOptionText {
         }
         elseif ($name -eq 'IsoShareUrl') { $text += $(if ($given) { ' (a share link)' } else { " ''" }) }
         elseif ($name -in 'AiEndpoint', 'UpdateSource') { $text += ' (an address)' }
+        elseif ($name -eq 'AiWorkspace') { $text += ' (a workspace ID)' }
         else { $text += ' ' + [string]$given }
         $options.Add($text)
     }
@@ -12194,6 +12262,8 @@ $WindowAiXaml = @'
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
       <TextBlock Grid.Row="0" Margin="0,3,0,0" Text="Provider"/>
       <ComboBox x:Name="cmbProvider" Grid.Row="0" Grid.Column="1" Margin="0,0,0,4"/>
@@ -12201,14 +12271,19 @@ $WindowAiXaml = @'
       <TextBlock Grid.Row="2" Margin="0,3,0,0" Text="API key"/>
       <PasswordBox x:Name="pwdKey" Grid.Row="2" Grid.Column="1" Margin="0,0,0,4" Padding="3"/>
       <TextBlock x:Name="txtKeyState" Grid.Row="3" Grid.Column="1" Foreground="#FF5F6672" Margin="0,0,0,10"/>
-      <TextBlock Grid.Row="4" Margin="0,3,0,0" Text="Model"/>
-      <ComboBox x:Name="cmbModel" Grid.Row="4" Grid.Column="1" IsEditable="True" Margin="0,0,0,10"
+      <TextBlock x:Name="lblWorkspace" Grid.Row="4" Margin="0,3,0,0" Text="Workspace ID"/>
+      <TextBox x:Name="txtWorkspace" Grid.Row="4" Grid.Column="1" Margin="0,0,0,4" Padding="3"
+               ToolTip="Only for an API key that is scoped to the whole organization and not to one workspace: the ID of the workspace the requests use. It starts with wrkspc_ and is in the ID column of the Workspaces page in the Claude Console. Leave it empty for a key that is scoped to one workspace."/>
+      <TextBlock x:Name="txtWorkspaceHint" Grid.Row="5" Grid.Column="1" TextWrapping="Wrap" Foreground="#FF5F6672" Margin="0,0,0,10"
+                 Text="Only for a key of the whole organization: the workspace to use (wrkspc_...). Otherwise empty."/>
+      <TextBlock Grid.Row="6" Margin="0,3,0,0" Text="Model"/>
+      <ComboBox x:Name="cmbModel" Grid.Row="6" Grid.Column="1" IsEditable="True" Margin="0,0,0,10"
                 ToolTip="The model that is asked. Test fills this box with the models the provider lists."/>
-      <TextBlock Grid.Row="5" Margin="0,3,0,0" Text="Address"/>
-      <TextBox x:Name="txtEndpoint" Grid.Row="5" Grid.Column="1" Margin="0,0,0,10" Padding="3"
+      <TextBlock Grid.Row="7" Margin="0,3,0,0" Text="Address"/>
+      <TextBox x:Name="txtEndpoint" Grid.Row="7" Grid.Column="1" Margin="0,0,0,10" Padding="3"
                ToolTip="The address of the service, up to and without /chat/completions. Change it only for the provider Other or to go through a gateway. It must start with https://, or with http:// for a service on this machine."/>
-      <TextBlock Grid.Row="6" Margin="0,3,0,0" Text="Ask about"/>
-      <ComboBox x:Name="cmbEvents" Grid.Row="6" Grid.Column="1" Margin="0,0,0,10">
+      <TextBlock Grid.Row="8" Margin="0,3,0,0" Text="Ask about"/>
+      <ComboBox x:Name="cmbEvents" Grid.Row="8" Grid.Column="1" Margin="0,0,0,10">
         <ComboBoxItem Content="Every kind of event"/>
         <ComboBoxItem Content="Only the events without a built-in description"/>
       </ComboBox>
@@ -12673,6 +12748,10 @@ function Update-AiDialog {
     foreach ($known in (@($model, [string]$definition.Model) | Where-Object { $_ } | Select-Object -Unique)) { [void]$ui.cmbModel.Items.Add($known) }
     $ui.cmbModel.Text = $model
     $ui.txtEndpoint.Text = if ($stored.Endpoints[$name]) { [string]$stored.Endpoints[$name] } else { [string]$definition.Endpoint }
+    # The workspace ID is something only a Claude key can need
+    $shown = if ($definition.Kind -eq 'anthropic') { 'Visible' } else { 'Collapsed' }
+    foreach ($part in 'lblWorkspace', 'txtWorkspace', 'txtWorkspaceHint') { $ui[$part].Visibility = $shown }
+    $ui.txtWorkspace.Text = if ($definition.Kind -eq 'anthropic') { [string]$stored.Workspaces[$name] } else { '' }
     $ui.btnForget.IsEnabled = [bool]$stored.Secrets[$name]
     $ui.txtResult.Text = ''
 }
@@ -12686,7 +12765,7 @@ function Read-AiDialogChoice {
     $key = ([string]$ui.pwdKey.Password).Trim()
     $typed = [bool]$key
     if (-not $key) { $key = Unprotect-AiSecret ([string]$AiDialog.Settings.Secrets[$name]) }
-    $choice = Resolve-AiChoice -Provider $name -Model ([string]$ui.cmbModel.Text).Trim() -Endpoint ([string]$ui.txtEndpoint.Text).Trim() -Stored @{ Secrets = @{ $name = $key } }
+    $choice = Resolve-AiChoice -Provider $name -Model ([string]$ui.cmbModel.Text).Trim() -Endpoint ([string]$ui.txtEndpoint.Text).Trim() -Stored @{ Secrets = @{ $name = $key } } -Workspace ([string]$ui.txtWorkspace.Text).Trim()
     if ($choice.Reason -like 'no API key*') { $choice.Reason = 'type the API key first' }
     $choice['Typed'] = $typed
     return $choice
@@ -12811,6 +12890,7 @@ function Show-AiKeyDialog {
                     if ($list.Models -notcontains $current) { $text += ' The model {0} is not in its list: choose one in the Model box.' -f $current }
                 }
                 $AiDialog.Ui.txtResult.Text = $text
+                if ($list.NeedsWorkspace) { [void]$AiDialog.Ui.txtWorkspace.Focus() }
             }
             catch { $AiDialog.Ui.txtResult.Text = 'The test failed: {0}' -f $_.Exception.Message }
             finally { $AiDialog.Secret = '' }
@@ -12827,10 +12907,11 @@ function Show-AiKeyDialog {
                 $settings.Models[$choice.Name] = $choice.Model
                 if ($choice.Endpoint -ne ([string]$definition.Endpoint).TrimEnd('/')) { $settings.Endpoints[$choice.Name] = $choice.Endpoint }
                 else { $settings.Endpoints.Remove($choice.Name) }
+                if ($choice.Workspace) { $settings.Workspaces[$choice.Name] = $choice.Workspace } else { $settings.Workspaces.Remove($choice.Name) }
                 Save-AiSetting $settings
                 $AiDialog.Settings = Read-AiSetting
                 Update-AiDialog
-                $AiDialog.Ui.txtResult.Text = 'Stored for this machine: {0}, model {1}. The Report step asks it from the next run on.' -f $definition.Label, $choice.Model
+                $AiDialog.Ui.txtResult.Text = 'Stored for this machine: {0}, model {1}{2}. The Report step asks it from the next run on.' -f $definition.Label, $choice.Model, $(if ($choice.Workspace) { ', workspace ' + $choice.Workspace } else { '' })
             }
             catch { $AiDialog.Ui.txtResult.Text = 'It could not be stored: {0}' -f $_.Exception.Message }
         })
@@ -12841,6 +12922,7 @@ function Show-AiKeyDialog {
                 if ($answer -ne 'Yes') { return }
                 $settings = $AiDialog.Settings
                 $settings.Secrets.Remove($definition.Name)
+                $settings.Workspaces.Remove($definition.Name)
                 if ($settings['Provider'] -eq $definition.Name) { $settings['Provider'] = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1) }
                 Save-AiSetting $settings
                 $AiDialog.Settings = Read-AiSetting
@@ -12920,7 +13002,7 @@ function Start-GuiRun {
     if ($u.chkShadow.IsChecked) { $arguments += '-DeleteShadowCopies' }
     # The Report step asks an AI provider about the events only while its box is ticked
     if (-not $u.chkAi.IsChecked) { $arguments += '-NoAiLookup' }
-    foreach ($name in 'AiProvider', 'AiModel', 'AiEndpoint', 'AiEvents') {
+    foreach ($name in 'AiProvider', 'AiModel', 'AiEndpoint', 'AiWorkspace', 'AiEvents') {
         if ($BoundParameters.ContainsKey($name) -and [string]$BoundParameters[$name]) {
             $arguments += '-' + $name
             $arguments += ConvertTo-ArgumentText ([string]$BoundParameters[$name])

@@ -31,9 +31,9 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-MachineFinding', 'Get-ReportProblem', 'ConvertTo-ReportGuideHtml', 'Get-ReportGlyph', 'ConvertTo-ReportTileHtml', 'ConvertTo-ReportKeyHtml',
     'ConvertTo-ReportChartHtml', 'ConvertTo-MachineOverviewHtml', 'ConvertTo-ReportHtml', 'Format-FirmwareText', 'Format-Flag', 'ConvertTo-PrefixLength',
     'Get-DeviceProblemText', 'ConvertTo-GuideTextHtml', 'ConvertTo-GuideSectionHtml', 'ConvertTo-ReportGoAttr', 'Get-ReportPartId',
-    'Get-AiProvider', 'Test-AiEndpoint', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
+    'Get-AiProvider', 'Test-AiEndpoint', 'Test-AiWorkspace', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
     'ConvertTo-AiPlainText', 'ConvertFrom-AiAnswer', 'Get-AiCacheKey', 'Get-AiGroupKey', 'ConvertTo-AiGuide', 'Get-AiModelRequest', 'ConvertFrom-AiModelList',
-    'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText'
+    'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText', 'ConvertTo-OptionSafeText'
 $source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $source[$f.Name] = $f.Extent.Text }
@@ -226,6 +226,20 @@ Test-That 'ai: Other needs a model and an address' ((Resolve-AiChoice -Provider 
 Test-That 'ai: a key is not sent over plain http to another machine' ((Resolve-AiChoice -Provider 'Other' -Model 'm' -Endpoint 'http://192.168.1.5:11434/v1' -Environment @{ WINMAINT_AI_KEY = 'k' }).Reason -match 'https')
 Test-Equal 'ai: http to this machine is allowed, and the last slash goes' 'http://localhost:11434/v1' (Resolve-AiChoice -Provider 'Other' -Model 'm' -Endpoint 'http://localhost:11434/v1/' -Environment @{ WINMAINT_AI_KEY = 'k' }).Endpoint
 Test-That 'ai: addresses' ((Test-AiEndpoint 'https://x.example/v1') -and (Test-AiEndpoint 'http://127.0.0.1:8080/v1') -and -not (Test-AiEndpoint 'ftp://x/') -and -not (Test-AiEndpoint 'x') -and -not (Test-AiEndpoint 'http://localhost.example.com/v1'))
+# A Claude key for the whole organization names the workspace its requests use
+Test-That 'ai: a workspace ID' ((Test-AiWorkspace 'wrkspc_01AbCdEfGh') -and (Test-AiWorkspace 'wrkspc_a-b_c1'))
+foreach ($wrong in 'Default', 'wrkspc_', 'WRKSPC_01AbCdEf', ' wrkspc_01AbCdEf', 'wrkspc_01Ab cd', "wrkspc_01AbCd`r`nx-api-key: k", ('wrkspc_' + ('a' * 121)), '') {
+    Test-That ('ai: not a workspace ID: [{0}]' -f ($wrong -replace '\s', ' ')) (-not (Test-AiWorkspace $wrong))
+}
+$withSpace = @{ Secrets = @{ Claude = 'k1'; ChatGPT = 'k2' }; Workspaces = @{ Claude = 'wrkspc_stored01'; ChatGPT = 'wrkspc_wrong001' } }
+Test-Equal 'ai: the workspace stored with the key' 'wrkspc_stored01' (Resolve-AiChoice -Provider 'Claude' -Stored $withSpace).Workspace
+Test-Equal 'ai: the workspace of the command line comes first' 'wrkspc_given001' (Resolve-AiChoice -Provider 'Claude' -Stored $withSpace -Workspace ' wrkspc_given001 ').Workspace
+Test-Equal 'ai: no workspace unless one is given or stored' '' (Resolve-AiChoice -Provider 'Claude' -Stored @{ Secrets = @{ Claude = 'k1' } }).Workspace
+Test-Equal 'ai: a stored workspace is not used with a key from the environment' 'k5|environment|' ((Resolve-AiChoice -Provider 'Claude' -Stored @{ Workspaces = @{ Claude = 'wrkspc_stored01' } } -Environment @{ ANTHROPIC_API_KEY = 'k5' }) | ForEach-Object { $_.Key, $_.KeyFrom, $_.Workspace -join '|' })
+Test-Equal 'ai: a given workspace goes with a key from the environment' 'wrkspc_given001' (Resolve-AiChoice -Provider 'Claude' -Environment @{ ANTHROPIC_API_KEY = 'k5' } -Workspace 'wrkspc_given001').Workspace
+Test-Equal 'ai: only Claude has workspaces' 'ChatGPT|' ((Resolve-AiChoice -Provider 'ChatGPT' -Stored $withSpace -Workspace 'wrkspc_given001') | ForEach-Object { $_.Name, $_.Workspace -join '|' })
+Test-That 'ai: the name of a workspace is not its ID' ((Resolve-AiChoice -Provider 'Claude' -Stored @{ Secrets = @{ Claude = 'k1' } } -Workspace 'Default').Reason -match 'must start with wrkspc_')
+Test-That 'ai: a stored workspace that is no ID stops the lookup' ((Resolve-AiChoice -Provider 'Claude' -Stored @{ Secrets = @{ Claude = 'k1' }; Workspaces = @{ Claude = 'my workspace' } }).Reason -match 'must start with wrkspc_')
 
 $names = Get-ReportScrubName -Platform ([pscustomobject]@{ ComputerName = 'WS-ACCT-07' }) -Inventory @{ Facts = @{ Serial = 'PF3ABCDE'; Accounts = @('jsmith', 'Administrator', 'al') }; Fields = @{ Network = @{ DnsDomain = 'corp.contoso.example' } } } -User 'CONTOSO\jsmith' -Domain 'CONTOSO'
 Test-Equal 'scrub names: the longest first, short and built-in names left out' 'corp.contoso.example=DOMAIN, WS-ACCT-07=COMPUTER, PF3ABCDE=SERIAL, CONTOSO=DOMAIN, jsmith=user, jsmith=user' (@($names | ForEach-Object { $_[0] + '=' + $_[1] }) -join ', ')
@@ -250,6 +264,7 @@ $claude = Resolve-AiChoice -Provider 'Claude' -Stored @{ Secrets = @{ Claude = '
 $request = New-AiRequest -Choice $claude -System 'S' -User 'U'
 $body = $request.Body | ConvertFrom-Json
 Test-Equal 'claude request: the address' 'https://api.anthropic.com/v1/messages' $request.Url
+Test-That 'claude request: no workspace is named for a key that has one' (-not $request.Headers.ContainsKey('anthropic-workspace-id'))
 Test-Equal 'claude request: the key and the version are headers' ('sk-test-0123456789|' + $AiAnthropicVersion) ($request.Headers['x-api-key'], $request.Headers['anthropic-version'] -join '|')
 Test-Equal 'claude request: model, room for the answer, instructions, question' 'claude-opus-5-5|16000|S|user|U' ($body.model, $body.max_tokens, $body.system, $body.messages[0].role, $body.messages[0].content -join '|')
 Test-Equal 'claude request: the answer is held to its form' 'medium|json_schema|events' ($body.output_config.effort, $body.output_config.format.type, ($body.output_config.format.schema.required -join ',') -join '|')
@@ -272,6 +287,12 @@ $other = Resolve-AiChoice -Provider 'Other' -Model 'm' -Endpoint 'https://gatewa
 $request = New-AiRequest -Choice $other -System 'S' -User 'U'
 Test-Equal 'other request: the address, and the key under both names' 'https://gateway.example/openai/v1/chat/completions|Bearer k9|k9' ($request.Url, $request.Headers['Authorization'], $request.Headers['api-key'] -join '|')
 Test-Equal 'models request: claude' 'https://api.anthropic.com/v1/models?limit=1000' (Get-AiModelRequest $claude).Url
+$spaced = Resolve-AiChoice -Provider 'Claude' -Stored @{ Secrets = @{ Claude = 'sk-test-0123456789' }; Workspaces = @{ Claude = 'wrkspc_stored01' } }
+Test-Equal 'claude request: a key for the whole organization names its workspace' 'wrkspc_stored01' (New-AiRequest -Choice $spaced -System 'S' -User 'U').Headers['anthropic-workspace-id']
+Test-Equal 'claude request: the bare one names it too' 'wrkspc_stored01' (New-AiRequest -Choice $spaced -System 'S' -User 'U' -Bare).Headers['anthropic-workspace-id']
+Test-Equal 'models request: the workspace goes with it' 'wrkspc_stored01|sk-test-0123456789' ((Get-AiModelRequest $spaced).Headers | ForEach-Object { $_['anthropic-workspace-id'], $_['x-api-key'] -join '|' })
+Test-That 'claude request: the workspace is not in the body' ((New-AiRequest -Choice $spaced -System 'S' -User 'U').Body -notmatch 'wrkspc_')
+Test-That 'openai request: never a workspace header' (-not (New-AiRequest -Choice (Resolve-AiChoice -Provider 'ChatGPT' -Stored $withSpace -Workspace 'wrkspc_given001') -System 'S' -User 'U').Headers.ContainsKey('anthropic-workspace-id'))
 Test-Equal 'models request: gemini' 'https://generativelanguage.googleapis.com/v1beta/openai/models' (Get-AiModelRequest (Resolve-AiChoice -Provider 'Gemini' -Environment @{ GEMINI_API_KEY = 'k' })).Url
 
 $good = '{"events":[{"n":1,"title":"Title one.","means":"Plain meaning.","technical":"Technical part with `code`.","advice":["- First.","Second."],"steps":[{"text":"1. Look.","shell":"ps","command":"Get-Thing"},{"text":"Read.","shell":"NONE","command":""},{"text":"Two lines.","shell":"CMD","command":"a\nb"},{"text":"Odd shell.","shell":"bash","command":"ls"}],"harmless":true},{"n":2,"title":"","means":"x","technical":"y","advice":[],"steps":[],"harmless":false},{"n":"3","title":"Three","means":"M","technical":"T","advice":[],"steps":[],"harmless":false}]}'
@@ -318,6 +339,12 @@ $listed = ConvertFrom-AiModelList -Status 200 -Body '{"data":[{"id":"models/a"},
 Test-That 'models: the key is accepted and the names are plain' ($listed.Ok -and ($listed.Models -join ',') -eq 'a,b')
 Test-That 'models: a key that is not accepted' (-not (ConvertFrom-AiModelList -Status 401 -Body '{"error":{"message":"bad"}}').Ok -and (ConvertFrom-AiModelList -Status 401 -Body '{"error":{"message":"bad"}}').Message -match 'not accepted')
 Test-That 'models: no answer' ((ConvertFrom-AiModelList -Status 0 -Body 'Connection refused').Message -match 'could not be reached: Connection refused')
+$needs = ConvertFrom-AiModelList -Status 400 -Body '{"type":"error","error":{"type":"invalid_request_error","message":"This API key is not scoped to a workspace, so this request must include the anthropic-workspace-id header with the ID of the workspace to use. Add the header, or use an API key that is scoped to a workspace."}}'
+Test-That 'models: a key for the whole organization wants a workspace' (-not $needs.Ok -and $needs.NeedsWorkspace -and @($needs.Models).Count -eq 0)
+Test-That 'models: and the message says where the workspace ID goes and where it is found' ($needs.Message -match 'as the Workspace ID \(in the window under "AI key"' -and $needs.Message -match '-AiWorkspace' -and $needs.Message -match 'wrkspc_' -and $needs.Message -match 'Workspaces page' -and $needs.Message -notmatch '\.\.')
+Test-Equal 'models: one full stop after what the service said' 'The key could not be checked: the service answered 400: Something is wrong.' (ConvertFrom-AiModelList -Status 400 -Body '{"error":{"message":"Something is wrong."}}').Message
+Test-Equal 'models: and after a key that is not accepted' 'The key was not accepted (the service answered 401: invalid x-api-key).' (ConvertFrom-AiModelList -Status 401 -Body '{"error":{"message":"invalid x-api-key."}}').Message
+Test-That 'models: another answer does not ask for a workspace' (-not (ConvertFrom-AiModelList -Status 400 -Body '{"error":{"message":"Something is wrong."}}').NeedsWorkspace -and -not $listed.NeedsWorkspace -and -not (ConvertFrom-AiModelList -Status 403 -Body '{"error":{"message":"not scoped to a workspace"}}').NeedsWorkspace)
 Test-Equal 'summary: asked and known' 'Claude (m) describes 3 kind(s) of event: 2 asked in this run, 1 known from an earlier run. 1 got no usable answer. 4 more are asked about in a later run.' (Get-AiSummaryText @{ Label = 'Claude'; Model = 'm'; Items = @{ a = 1; b = 2; c = 3 }; Answered = 2; Cached = 1; Failed = 1; Waiting = 4 })
 Test-Equal 'summary: not asked' 'No AI provider was asked about the events: no API key is stored.' (Get-AiSummaryText @{ Off = 'no API key is stored'; Items = @{} })
 Test-Equal 'summary: nothing to say' '' (Get-AiSummaryText $null)
@@ -903,19 +930,25 @@ if ($doc3) {
 # the switches the script passes to itself, and without a link or an address
 $given = @{
     WhatIf = [switch]$true; Silent = [switch]$false; NoRestart = [switch]$true; NoCountdown = [switch]$true; ProfileAge = 45
-    IsoShareUrl = 'https://contoso.sharepoint.example/:f:/s/abc'; AiEndpoint = 'https://gateway.example/v1'; UpdateSource = 'https://kit.example/win'
+    IsoShareUrl = 'https://contoso.sharepoint.example/:f:/s/abc'; AiEndpoint = 'https://gateway.example/v1'; UpdateSource = 'https://kit.example/win'; AiWorkspace = 'wrkspc_01AbCdEfGh'
     UiEvents = [switch]$true; UiRestart = [switch]$true; UiUpdateNote = 'A newer version of Win-Maint is published: 2026.12.12.1.'; UpdatedFrom = '2026.12.11.2'
     NoUpdateCheck = [switch]$true; AutoUpdate = [switch]$true
 }
-Test-Equal 'options of a console run' '-AiEndpoint (an address) -AutoUpdate -IsoShareUrl (a share link) -NoCountdown -NoRestart -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $false) -join ' ')
-Test-Equal 'options of the window''s engine' '-AiEndpoint (an address) -AutoUpdate -IsoShareUrl (a share link) -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $true) -join ' ')
+Test-Equal 'options of a console run' '-AiEndpoint (an address) -AiWorkspace (a workspace ID) -AutoUpdate -IsoShareUrl (a share link) -NoCountdown -NoRestart -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $false) -join ' ')
+Test-Equal 'options of the window''s engine' '-AiEndpoint (an address) -AiWorkspace (a workspace ID) -AutoUpdate -IsoShareUrl (a share link) -NoUpdateCheck -ProfileAge 45 -UpdateSource (an address) -WhatIf' (@(Get-ReportOptionText -Bound $given -Engine $true) -join ' ')
 $optionText = @(Get-ReportOptionText -Bound $given -Engine $true) -join ' '
-foreach ($word in 'UiEvents', 'UiRestart', 'UiUpdateNote', 'UpdatedFrom', 'A newer version', 'sharepoint', 'gateway.example', 'kit.example', '2026.12.11.2') {
+foreach ($word in 'UiEvents', 'UiRestart', 'UiUpdateNote', 'UpdatedFrom', 'A newer version', 'sharepoint', 'gateway.example', 'kit.example', '2026.12.11.2', 'wrkspc_') {
     Test-That ('the options do not show: {0}' -f $word) (-not $optionText.Contains($word))
 }
 Test-Equal 'an empty share link is shown as given' "-IsoShareUrl ''" (@(Get-ReportOptionText -Bound @{ IsoShareUrl = '' } -Engine $false) -join ' ')
 Test-Equal 'no options' '' (@(Get-ReportOptionText -Bound @{} -Engine $false) -join ' ')
 Test-Equal 'no options at all' '' (@(Get-ReportOptionText -Bound $null -Engine $true) -join ' ')
+# An event of PowerShell's own log holds the command line of the run that wrote it
+$line = 'Host Application = powershell.exe -File C:\Win-Maint\Win-Maint.ps1 -WhatIf -IsoShareUrl https://contoso.sharepoint.example/:f:/s/abc?e=1 -AiWorkspace wrkspc_01AbCdEfGh -aiendpoint "https://gateway.example/v 1" -UpdateSource:''https://kit.example/win'' -WorkFolder D:\Work -NoRestart'
+Test-Equal 'an event text: the values a report does not show are taken out' 'Host Application = powershell.exe -File C:\Win-Maint\Win-Maint.ps1 -WhatIf -IsoShareUrl (not shown) -AiWorkspace (not shown) -aiendpoint (not shown) -UpdateSource (not shown) -WorkFolder D:\Work -NoRestart' (ConvertTo-OptionSafeText $line)
+Test-Equal 'an event text: an option without a value keeps what follows' 'x -AiWorkspace -NoRestart y' (ConvertTo-OptionSafeText 'x -AiWorkspace -NoRestart y')
+Test-Equal 'an event text: any other text stays as it is' 'The service stopped (code 5) at -12 degrees.' (ConvertTo-OptionSafeText 'The service stopped (code 5) at -12 degrees.')
+Test-Equal 'an event text: nothing gives nothing' '' (ConvertTo-OptionSafeText '')
 
 if ($OutFile) {
     [IO.File]::WriteAllText($OutFile, $html, (New-Object Text.UTF8Encoding($true)))

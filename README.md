@@ -309,6 +309,14 @@ mark **AI**, and a line above the list says who was asked and about how many.
   hardware addresses, the folder names under `\Users`, the server of a network path and
   whatever follows the `?` of a web address. What the script cannot know stays: the name of
   another machine written in an event's text, for one. Nothing else of the report is sent.
+- **A Claude key for the whole organization needs a workspace.** In the Claude Console an API
+  key is scoped either to one workspace or to the whole organization. A key of the first kind
+  needs nothing more. One of the second kind is taken only when each request says which
+  workspace it is for, so Win-Maint asks for the **Workspace ID**: a box in the **AI key**
+  dialog, a question of `-SetAiKey` when the service says the key needs one, or `-AiWorkspace`
+  for one run. The ID starts with `wrkspc_` and is in the ID column of the Workspaces page in
+  the Console; the name of a workspace is not its ID. Without it the key test says what is
+  missing, and a run asks nobody.
 - **Where the key is.** In `%ProgramData%\Win-Maint\ai.json`, sealed with Windows' data
   protection for this machine, in a folder only administrators and the system can read. It is
   never written to the report, the log or a command line. `-ForgetAiKey` deletes it (with
@@ -319,7 +327,8 @@ mark **AI**, and a line above the list says who was asked and about how many.
   is new; what did not fit waits for the next run, and the report says so.
 - **Options.** `-AiProvider` and `-AiModel` choose another provider or model for one run,
   `-AiEndpoint` another address (it must be `https://`, or `http://` on this machine itself, so
-  that a key never crosses a network unprotected), `-AiEvents Missing` asks only about the
+  that a key never crosses a network unprotected), `-AiWorkspace` the workspace of a Claude key
+  for the whole organization, `-AiEvents Missing` asks only about the
   events without a built-in description, and `-NoAiLookup` asks nobody in this run.
 - **Offline, or without a key**, the report has its built-in descriptions and the Ask AI row,
   and says in a line above the event list why nobody was asked. A provider that cannot be

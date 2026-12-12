@@ -23,6 +23,7 @@
                                 a password box is not written to steps.txt
       choose:<name>:<item>      pick an item of a list box by the start of its text
       read:<name>               note the text of a control (txtAi, txtResult, ...)
+      exists:<name>             note whether a control is there, hidden or not there
     With the "AI key" dialog open, press, set, choose and read look in the dialog first.
 .EXAMPLE
     Invoke-WindowTest.ps1 -Steps "waitfor:Stop:45;wait:12;click:Stop;waitfor:Yes:10;click:Yes;wait:4;shot:stopped;buttons"
@@ -211,6 +212,12 @@ try {
                 $control = Find-Control $parts[1]
                 if (-not $control) { throw ("control '{0}' not found" -f $parts[1]) }
                 Add-Note ("  {0} = '{1}' enabled={2}" -f $parts[1], (Get-ControlText $control), $control.Current.IsEnabled)
+            }
+            'exists' {
+                $control = Find-Control $parts[1]
+                # A collapsed control is still found; it is off the screen
+                $state = if (-not $control) { 'not there' } elseif ($control.Current.IsOffscreen) { 'hidden' } else { 'there' }
+                Add-Note ('  {0} is {1}' -f $parts[1], $state)
             }
             'buttons' {
                 $element = [Windows.Automation.AutomationElement]
