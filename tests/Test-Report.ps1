@@ -34,7 +34,7 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-AiProvider', 'Test-AiEndpoint', 'Test-AiWorkspace', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
     'ConvertTo-AiPlainText', 'ConvertFrom-AiAnswer', 'Get-AiCacheKey', 'Get-AiGroupKey', 'ConvertTo-AiGuide', 'Get-AiModelRequest', 'ConvertFrom-AiModelList',
     'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText', 'ConvertTo-OptionSafeText',
-    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent'
+    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent', 'Test-EventHarmless', 'Get-EventSplit'
 $source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $source[$f.Name] = $f.Extent.Text }
@@ -847,7 +847,7 @@ if ($doc) {
     Test-Equal 'drilldown: each one says what a click does' 0 @($leads | Where-Object { $_.GetAttribute('title') -notmatch 'Click |Shows ' -and -not $_.SelectSingleNode('*[local-name()="title"][contains(.,"Click ")]') }).Count
     $kinds = @($leads | ForEach-Object { $_.GetAttribute('data-go') } | Where-Object { $_ } | ForEach-Object { $_.Split(':')[0] } | Sort-Object -Unique)
     Test-Equal 'drilldown: the kinds of filter' 'ev, evq, prob, tq' ($kinds -join ', ')
-    Test-Equal 'drilldown: every filter is one the script knows' '' (@($leads | ForEach-Object { $_.GetAttribute('data-go') } | Where-Object { $_ -and $_ -notmatch '^(prob:(all|crit|bad|warn|info)|ev:[123]{1,3}|evq:.+|tq:tb-[A-Za-z0-9]+\|.+)$' } | Sort-Object -Unique) -join ' ')
+    Test-Equal 'drilldown: every filter is one the script knows' '' (@($leads | ForEach-Object { $_.GetAttribute('data-go') } | Where-Object { $_ -and $_ -notmatch '^(prob:(all|crit|bad|warn|info)|ev:[123]{1,3}(:(look|harm))?|evq:.+|tq:tb-[A-Za-z0-9]+\|.+)$' } | Sort-Object -Unique) -join ' ')
     foreach ($lead in @($leads | Where-Object { $_.GetAttribute('data-go') -like 'tq:*' })) {
         $table = $lead.GetAttribute('data-go').Substring(3).Split('|')[0]
         Test-That ('drilldown: the table {0} can be filtered' -f $table) ($ids -contains $table -and $ids -contains ('bar-' + $table))
@@ -860,9 +860,33 @@ if ($doc) {
         if ($count -gt 0) { Test-That ('drilldown: a line and a slice lead to the {0} problems' -f $level) (@($doc.SelectNodes(('//a[@data-go="prob:{0}"]' -f $level))).Count -ge 1 -and @($doc.SelectNodes(('//*[local-name()="path"][@data-go="prob:{0}"][@data-to="problems"]' -f $level))).Count -eq 1) }
     }
     Test-Equal 'drilldown: the problems can be narrowed by severity' 5 @($doc.SelectNodes('//section[@id="problems"]//a[contains(concat(" ",@class," ")," pfb ")]')).Count
-    Test-Equal 'drilldown: the event tiles lead to all events, the critical ones, the errors and the warnings' 'ev:1, ev:123, ev:2, ev:3' (@($doc.SelectNodes('//section[@id="history"]//a[contains(concat(" ",@class," ")," tile ")][starts-with(@data-go,"ev:")]') | ForEach-Object { $_.GetAttribute('data-go') } | Sort-Object -Unique) -join ', ')
+    Test-Equal 'drilldown: the event tiles lead to all events, to the critical ones, the errors and the warnings to look at, and to the usually harmless ones' 'ev:1:look, ev:123, ev:123:harm, ev:2:look, ev:3:look' (@($doc.SelectNodes('//section[@id="history"]//a[contains(concat(" ",@class," ")," tile ")][starts-with(@data-go,"ev:")]') | ForEach-Object { $_.GetAttribute('data-go') } | Sort-Object -Unique) -join ', ')
     Test-That 'drilldown: a bar of a source or a log shows its events' (@($doc.SelectNodes('//section[@id="history"]//a[starts-with(@data-go,"evq:source:")]')).Count -ge 3 -and @($doc.SelectNodes('//section[@id="history"]//a[starts-with(@data-go,"evq:log:")]')).Count -ge 1)
-    Test-Equal 'drilldown: an event carries what the filters ask for' 0 @($doc.SelectNodes('//div[@id="evlist"]/details[not(@data-l) or not(@data-s) or not(@data-g) or not(@data-d)]')).Count
+    Test-Equal 'drilldown: an event carries what the filters ask for' 0 @($doc.SelectNodes('//div[@id="evlist"]/details[not(@data-l) or not(@data-s) or not(@data-g) or not(@data-d) or not(@data-h)]')).Count
+    # The events in two parts: those to look at, which the figures for the levels count, and
+    # the usually harmless ones. The sample has one harmless kind: 212 warnings.
+    $tileOf = {
+        param([string]$go)
+        $node = $doc.SelectSingleNode(('//section[@id="history"]//a[contains(concat(" ",@class," ")," tile ")][@data-go="{0}"]' -f $go))
+        if ($node) { '{0}|{1}' -f $node.SelectSingleNode('div[@class="v"]').InnerText.Trim(), $node.SelectSingleNode('div[@class="s"]').InnerText.Trim() } else { 'no such tile' }
+    }
+    Test-Equal 'harmless: the figure for the critical events' '4|' (& $tileOf 'ev:1:look')
+    Test-Equal 'harmless: the figure for the errors' '15|' (& $tileOf 'ev:2:look')
+    Test-Equal 'harmless: the figure for the warnings is without the harmless ones, and says how many those are' '16|and 212 usually harmless' (& $tileOf 'ev:3:look')
+    Test-Equal 'harmless: the usually harmless events have a figure of their own' '212|1 kind(s) of event' (& $tileOf 'ev:123:harm')
+    Test-Equal 'harmless: the kinds of event, and how many are to look at' '19|18 to look at, 1 usually harmless' (& $tileOf 'ev:123')
+    Test-That 'harmless: the figure has its description' ($doc.SelectSingleNode('//section[@id="history"]//a[@data-go="ev:123:harm"]').GetAttribute('title') -match '^Events of kinds that mean nothing is wrong on most machines.* Click for the list of the usually harmless events\.$')
+    $marked = @($doc.SelectNodes('//div[@id="evlist"]/details[@data-h="1"]'))
+    Test-Equal 'harmless: the harmless kind is marked in the list' 'Microsoft-Windows-DistributedCOM' (@($marked | ForEach-Object { $_.GetAttribute('data-s') }) -join ', ')
+    Test-That 'harmless: it is drawn as such and says so' ((' ' + $marked[0].GetAttribute('class') + ' ') -match ' hm ' -and $marked[0].SelectSingleNode('summary/span[@class="x6"]').InnerText -match '\(usually harmless\)$')
+    Test-Equal 'harmless: no other event is drawn as harmless' 1 @($doc.SelectNodes('//div[@id="evlist"]/details[contains(concat(" ",@class," ")," hm ")]')).Count
+    Test-Equal 'harmless: the list begins with the events to look at and ends with the harmless ones' '0, 1' ('{0}, {1}' -f $doc.SelectSingleNode('//div[@id="evlist"]/details[1]').GetAttribute('data-h'), $doc.SelectSingleNode('//div[@id="evlist"]/details[last()]').GetAttribute('data-h'))
+    Test-Equal 'harmless: the list can show all events, those to look at or the harmless ones' 'all, look, harm' (@($doc.SelectNodes('//select[@id="evk"]/option') | ForEach-Object { $_.GetAttribute('value') }) -join ', ')
+    Test-That 'harmless: an event the AI provider rates harmless keeps its guide''s word' ($doc.SelectSingleNode('//div[@id="evlist"]/details[@data-s="Application Error"]').GetAttribute('data-h') -eq '0')
+    Test-Equal 'harmless: a bar of a source and of a log has a grey part for them' 2 @($doc.SelectNodes('//section[@id="history"]//span[contains(concat(" ",@class," ")," bf ")][contains(concat(" ",@class," ")," feh ")]')).Count
+    Test-Equal 'harmless: both charts name the grey part' 2 @($doc.SelectNodes('//section[@id="history"]//p[@class="key"]/span[i[contains(concat(" ",@class," ")," feh ")]][.="Usually harmless"]')).Count
+    Test-That 'harmless: a bar says how many of its events are harmless' ($doc.SelectSingleNode('//section[@id="history"]//a[@data-go=''evq:source:"Microsoft-Windows-DistributedCOM"'']').GetAttribute('title') -match '^Microsoft-Windows-DistributedCOM: 0 critical, 0 errors and 0 warnings to look at; 212 usually harmless\. Click ')
+    Test-That 'harmless: the timeline says that it holds every event' ($doc.SelectSingleNode('//div[@id="timeline"]').InnerText -match 'Every event is in it, the usually harmless ones too\.')
     Test-That 'drilldown: a step bar leads to what the step wrote' (@($doc.SelectNodes('//section[@id="summary"]//a[contains(concat(" ",@class," ")," br ")][starts-with(@href,"#log-")]')).Count -ge 4)
     Test-That 'drilldown: the tiles and lines of the machine lead into its tabs' (@($doc.SelectNodes('//section[@id="machine"]//a[contains(concat(" ",@class," ")," go ")][starts-with(@href,"#s-") or starts-with(@href,"#tb-") or starts-with(@href,"#m-")]')).Count -ge 12)
     # What the AI provider described
@@ -884,6 +908,8 @@ if ($doc) {
     Test-Equal 'sample: every row can tell the reader what its box is for' 0 @($rows | Where-Object { $_.GetAttribute('data-pick').Length -lt 20 }).Count
     Test-Equal 'sample: every row has a link for every assistant, by name' ($rows.Count * $ReportAssistants.Count) @($doc.SelectNodes('//div[@class="ai"]/a[@class="aib"][@data-n=text()]')).Count
 }
+Test-That 'script: the event list knows the harmless events' ($ReportScriptText -match "getElementById\('evk'\)" -and $ReportScriptText -match "getAttribute\('data-h'\)" -and $ReportScriptText -match "b\.id === 'evk'")
+Test-That 'style: a harmless event and the grey part of a bar have their colours, light and dark' ($ReportStyle -match '\.ev\.hm\{' -and $ReportStyle -match '\.feh\{' -and $ReportStyleDark -match '\.ev\.hm\{' -and $ReportStyleDark -match '\.feh\{')
 Test-That 'script: a click on a drilldown filters the list it leads to' ($ReportScriptText -match 'function filterEvents' -and $ReportScriptText -match 'function filterProblems' -and $ReportScriptText -match "getAttribute\('data-go'\)")
 Test-That 'script: the reader''s assistant is kept, and the row becomes a box and a button' ($ReportScriptText -match "localStorage\.setItem\('win-maint-assistant'" -and $ReportScriptText -match "mk\('select', 'sel aip'\)" -and $ReportScriptText -match "has\(b, 'aip'\)")
 Test-That 'script: the question loses addresses and mail names too' ($ReportScriptText -match 'user@example\.com' -and $ReportScriptText -match 'SERVER' -and $ReportScriptText -match 'xx-xx-xx-xx-xx-xx')
@@ -988,6 +1014,45 @@ Test-That 'own event: another source is not left out for its process alone' (-no
 Test-That 'own event: what this run asked WMI' (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -Script 'Win-Maint.ps1' -ProcessId 4321)
 Test-That 'own event: and what an earlier run asked' ((Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId 100, 4321, 7) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId @()) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -ProcessId 0))
 Test-That 'own event: not what another process asked, and not another event' (-not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5858 -Value $asked -Script 'Win-Maint.ps1' -ProcessId 999) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-WMI-Activity' -Id 5857 -Value $asked -ProcessId 4321) -and -not (Test-OwnEvent -Provider 'Service Control Manager' -Id 7031 -Value $block -Script 'Win-Maint.ps1' -ProcessId 4321) -and -not (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value @() -Script 'Win-Maint.ps1'))
+
+# --- The events to look at and the usually harmless ones
+$benign = Get-EventGuide $guides 'Microsoft-Windows-DistributedCOM' 10016
+$plain = Get-EventGuide $guides 'Application Error' 1000
+Test-That 'harmless: the sample guides are what the cases need' ($benign.Flag -eq 'benign' -and $plain -and $plain.Flag -ne 'benign' -and $null -eq (Get-EventGuide $guides 'Contoso Agent' 5001))
+Test-That 'harmless: a guide that says so' (Test-EventHarmless $benign $null)
+Test-That 'harmless: a guide decides, whatever the AI provider wrote' ((Test-EventHarmless $benign @{ Answer = @{ Harmless = $false } }) -and -not (Test-EventHarmless $plain @{ Answer = @{ Harmless = $true } }))
+Test-That 'harmless: without a guide the AI provider''s rating counts' ((Test-EventHarmless $null @{ Answer = @{ Harmless = $true } }) -and -not (Test-EventHarmless $null @{ Answer = @{ Harmless = $false } }))
+Test-That 'harmless: not without a guide and a description' (-not (Test-EventHarmless $null $null) -and -not (Test-EventHarmless $null @{ Label = 'x' }))
+$some = @{
+    Groups = @(
+        [pscustomobject]@{ Provider = 'Microsoft-Windows-DistributedCOM'; Id = 10016; Level = 3; Count = 212 }
+        [pscustomobject]@{ Provider = 'Application Error'; Id = 1000; Level = 2; Count = 9 }
+        [pscustomobject]@{ Provider = 'Contoso Agent'; Id = 5001; Level = 3; Count = 2 }
+        [pscustomobject]@{ Provider = 'Contoso Agent'; Id = 5002; Level = 2; Count = 40 }
+        [pscustomobject]@{ Provider = 'Contoso Agent'; Id = 5003; Level = 1; Count = 1 }
+    )
+    Counts = @{ Critical = 4; Error = 60; Warning = 228 }; More = 12
+}
+$rated = @{
+    'application error|1000|2' = @{ Answer = @{ Harmless = $true } }
+    'contoso agent|5001|3' = @{ Answer = @{ Harmless = $false } }
+    'contoso agent|5002|2' = @{ Answer = @{ Harmless = $true } }
+}
+$partText = { param($part) '{0}/{1}/{2} = {3} in {4}' -f $part.Critical, $part.Error, $part.Warning, $part.Events, $part.Kinds }
+$split = Get-EventSplit -Events $some -Guides $guides -AiItems $rated
+Test-Equal 'split: the usually harmless events, by level, their sum and their kinds' '0/40/212 = 252 in 2' (& $partText $split.Harmless)
+Test-Equal 'split: the events to look at are the rest, the kinds that are not listed included' '4/20/16 = 40 in 15' (& $partText $split.Look)
+Test-Equal 'split: how many of the harmless kinds the AI provider rated' 1 $split.Harmless.Ai
+Test-Equal 'split: which of the listed kinds are harmless, in their order' 'True, False, False, True, False' ($split.Marks -join ', ')
+$split = Get-EventSplit -Events $some -Guides $guides
+Test-Equal 'split: without an AI provider only the guides count' '0/0/212 = 212 in 1, 4/60/16 = 80 in 16, 0' ('{0}, {1}, {2}' -f (& $partText $split.Harmless), (& $partText $split.Look), $split.Harmless.Ai)
+$split = Get-EventSplit -Events @{ Groups = @($some.Groups[0]); Counts = @{ Critical = 0; Error = 0; Warning = 100 }; More = 0 } -Guides $guides
+Test-Equal 'split: never fewer than none to look at' '0/0/0 = 0 in 0' (& $partText $split.Look)
+Test-Equal 'split: one listed kind keeps its mark in a list' 'True' ($split.Marks -join ', ')
+$split = Get-EventSplit -Events $null -Guides $guides
+Test-Equal 'split: no events at all' '0/0/0 = 0 in 0, 0/0/0 = 0 in 0, 0' ('{0}, {1}, {2}' -f (& $partText $split.Harmless), (& $partText $split.Look), @($split.Marks).Count)
+$split = Get-EventSplit -Events @{ Groups = @(); Counts = @{ Critical = 1; Error = 2; Warning = 3 }; More = 0 } -Guides $guides
+Test-Equal 'split: events of which no kind is listed are all to look at' '1/2/3 = 6 in 0' (& $partText $split.Look)
 
 if ($OutFile) {
     [IO.File]::WriteAllText($OutFile, $html, (New-Object Text.UTF8Encoding($true)))

@@ -273,6 +273,16 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
   commands to read that event on the machine, and the Ask AI row. With an API key stored, an
   AI provider describes the events as well, when the report is written (below). The list can be
   filtered by level and text and put in order of seriousness, date, count or source.
+  The usually harmless events are counted apart. Windows writes many events in the normal
+  course of its work, and one of them repeated two thousand times makes a healthy machine look
+  bad. So the figures for **Critical**, **Errors** and **Warnings** count the events to look
+  at, each says under it how many usually harmless ones there are besides, and
+  **Usually harmless** adds those up. An event is usually harmless when its built-in
+  description says so, or, for an event that has none, when the AI provider's description
+  does. Nothing is hidden: the harmless events are in the list, after the others and in grey,
+  the **Show** box picks all events, those to look at or the harmless ones, the bars of the
+  sources and the logs draw them in grey, and the Report step says in the log how many events
+  and kinds of event are to look at.
 - **Log**: everything the run wrote, step by step, in the colours of the console.
 
 Every card is a way in. The badge at the top (**Needs attention**, for one), the tiles of the

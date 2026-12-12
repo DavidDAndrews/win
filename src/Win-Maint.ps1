@@ -440,7 +440,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.3'
+$ScriptVersion = '2026.12.12.4'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -4002,9 +4002,10 @@ Inf | Package | The driver package file in Windows' driver store.
 
 [History] Event history | What the event logs say about this machine over time.
 Period | Period covered | The dates of the oldest and newest events found.
-Critical | Critical | Events Windows marks as critical: a crash, a power loss, a failing disk.
-Error | Errors | Events where something failed.
-Warning | Warnings | Events that point to a possible problem.
+Critical | Critical | Events Windows marks as critical: a crash, a power loss, a failing disk. The usually harmless ones are not in this figure; the line under it says how many there are.
+Error | Errors | Events where something failed. The usually harmless ones are not in this figure; the line under it says how many there are.
+Warning | Warnings | Events that point to a possible problem. The usually harmless ones are not in this figure; the line under it says how many there are.
+Harmless | Usually harmless | Events of kinds that mean nothing is wrong on most machines: Windows writes them in the normal course of its work. The report's own descriptions say which kinds these are and, for an event that has none, the AI provider's description. They are in the list like the others, marked, and are not in the figures for critical events, errors and warnings.
 Kinds | Kinds of event | How many different events were found. The same event repeated counts once here.
 Sources | Logs read | How many live logs and archived log files were read.
 
@@ -4053,9 +4054,9 @@ Services | Services | How many of the services Windows knows were running, how m
 Processes | Biggest processes | The programs that used the most memory when the report was made.
 Publishers | Programs by publisher | Who made the installed programs: the publishers with the most programs.
 UpdateMonths | Updates per month | How many updates were installed in each of the last twelve months, and how many failed. A month without a column had none.
-Timeline | Events over time | How many critical, error and warning events were written over time. A sudden rise shows when a problem started.
-TopSources | Sources with the most events | The programs and parts of Windows that wrote the most events, split by how serious the events are.
-ByLog | Events by log | Which event logs the events are in, split by how serious the events are.
+Timeline | Events over time | How many critical, error and warning events were written over time, the usually harmless ones included. A sudden rise shows when a problem started.
+TopSources | Sources with the most events | The programs and parts of Windows that wrote the most events, split by how serious the events are. The grey part of a bar is its usually harmless events.
+ByLog | Events by log | Which event logs the events are in, split by how serious the events are. The grey part of a bar is its usually harmless events.
 [#Timeline] The numbers behind the chart | The figures of the chart as a table: one row for each day, week or month that has events.
 Start | Period | The day, or the first day of the week or month, that the row counts.
 Critical | Critical | Critical events in the period.
@@ -6075,6 +6076,9 @@ h3[title],h4[title],h3[data-tip],h4[data-tip]{cursor:help}
 .tiles{display:flex;flex-wrap:wrap;margin:0 -6px}
 .tile{flex:1 1 118px;margin:6px;padding:12px 14px 12px 15px;border:1px solid #dfe3ea;border-left:5px solid #9aa3b2;border-radius:8px;min-width:150px;cursor:help;background:#f8f9fb}
 .tile.wide{flex:1.6 1 176px;min-width:210px}
+.tbw,.tbn{display:none}
+@media (max-width:1420px){.tbw{display:block;flex:0 0 100%;width:100%;height:0}}
+@media (max-width:850px){.tbn{display:block;flex:0 0 100%;width:100%;height:0}}
 a.go{text-decoration:none;cursor:pointer}
 a.tile,a.br,a.ck{color:inherit}
 a.tile{display:block;position:relative}
@@ -6117,7 +6121,7 @@ a.badge:hover,a.badge:focus{box-shadow:0 2px 14px rgba(0,0,0,.5)}
 .bv{flex:0 0 auto;margin-left:auto;white-space:nowrap;font-weight:600;font-variant-numeric:tabular-nums}
 .f1,.s1{background:#257de0;fill:#257de0}.f2,.s2{background:#f47230;fill:#f47230}.f3,.s3{background:#00b894;fill:#00b894}.f4,.s4{background:#f2a600;fill:#f2a600}.f5,.s5{background:#ee7fac;fill:#ee7fac}.f6,.s6{background:#008a17;fill:#008a17}
 .fo,.so{background:#8f96a3;fill:#8f96a3}.fn,.sn{background:#d3d8e0;fill:#d3d8e0}
-.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}.fe4,.e4{background:#257de0;fill:#257de0}
+.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}.fe4,.e4{background:#257de0;fill:#257de0}.feh{background:#aab2bf;fill:#aab2bf}
 .sq{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px}
 .key{color:#5f6672;font-size:12.5px;margin:8px 0 2px}
 .key span{margin-right:16px;white-space:nowrap}
@@ -6257,6 +6261,7 @@ code.ic{font:12.5px/1.4 Consolas,"Cascadia Mono",Menlo,monospace;background:#eef
 .evh span{cursor:help}
 .ev{border-bottom:1px solid #e9edf2;border-left:4px solid #9aa3b2}
 .ev.l1{border-left-color:#dc3c3d}.ev.l2{border-left-color:#f18a59}.ev.l3{border-left-color:#fbb315}
+.ev.hm{border-left-color:#c5cbd6}.ev.hm>summary{color:#5f6672}
 .ev>summary{cursor:pointer;padding:7px 0;list-style:none}
 .ev>summary::-webkit-details-marker{display:none}
 .ev>summary:hover{background:#fef6f1}
@@ -6357,13 +6362,14 @@ code.ic{background:#2a2e35}
 .bf,.barc span,.meter span,.grp .gb span{background:#338ced}
 .f1,.s1,.fe4,.e4{background:#338ced;fill:#338ced}.f2,.s2{background:#e76624;fill:#e76624}.f3,.s3{background:#00a888;fill:#00a888}.f4,.s4{background:#d28e05;fill:#d28e05}.f5,.s5{background:#e24d8b;fill:#e24d8b}.f6,.s6{background:#0aac23;fill:#0aac23}
 .fo,.so{background:#7d8492;fill:#7d8492}.fn,.sn{background:#3f444e;fill:#3f444e}
-.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}
+.fe1,.e1{background:#dc3c3d;fill:#dc3c3d}.fe2,.e2{background:#f18a59;fill:#f18a59}.fe3,.e3{background:#fbb315;fill:#fbb315}.feh{background:#5d6470;fill:#5d6470}
 .bt.m.low .bf,.meter.low span{background:#fbb315}.bt.m.full .bf,.meter.full span{background:#dc3c3d}
 .cv{fill:#efefef}.ct,.ax{fill:#9ca3af}.gr{stroke:#2e323a}.bs{stroke:#474d58}
 .c-info{color:#338ced}
 .hit{fill:#fff}
 .evh{color:#c8ced8;background:#3a2416;border-bottom-color:#6b3d1e}
 .ev>summary:hover,.ev[open]>summary{background:#2b1d14}
+.ev.hm{border-left-color:#4a505a}.ev.hm>summary{color:#9ca3af}
 .chip{background:#7a8494}
 .k-sum .chip{background:#257de0}.k-mach .chip{background:#6a4ce2}
 '@
@@ -6689,9 +6695,12 @@ $ReportScriptText = @'
     // the events of one source and of one log (in quotes: that name exactly)
     var box = d.getElementById('evq'), q = box ? box.value.toLowerCase().replace(/^\s+|\s+$/g, '') : '', on = {}, n = 0;
     var m = /^(source|log):\s*("?)(.+?)\2$/.exec(q);
+    // The "Show" box: all events, those to look at, or the usually harmless ones
+    var pick = d.getElementById('evk'), which = pick ? pick.value : 'all';
     each(d.querySelectorAll('.evl'), function (c) { on[c.value] = c.checked; });
     each(d.querySelectorAll('details.ev'), function (e) {
       var ok = on[e.getAttribute('data-l')] !== false, v;
+      if (ok && which !== 'all') { ok = (e.getAttribute('data-h') === '1') === (which === 'harm'); }
       if (ok && m) {
         v = (e.getAttribute(m[1] === 'log' ? 'data-g' : 'data-s') || '').toLowerCase();
         ok = m[2] ? v === m[3] : v.indexOf(m[3]) > -1;
@@ -6712,7 +6721,7 @@ $ReportScriptText = @'
       if (how === 'new') { r = natural(b.getAttribute('data-d') || '', a.getAttribute('data-d') || ''); }
       else if (how === 'cnt') { r = (+b.getAttribute('data-n')) - (+a.getAttribute('data-n')); }
       else if (how === 'src') { r = natural(a.getAttribute('data-s') || '', b.getAttribute('data-s') || ''); }
-      else { r = (+a.getAttribute('data-l')) - (+b.getAttribute('data-l')) || natural(b.getAttribute('data-d') || '', a.getAttribute('data-d') || ''); }
+      else { r = (+(a.getAttribute('data-h') || 0)) - (+(b.getAttribute('data-h') || 0)) || (+a.getAttribute('data-l')) - (+b.getAttribute('data-l')) || natural(b.getAttribute('data-d') || '', a.getAttribute('data-d') || ''); }
       return r || a._i - b._i;
     });
     each(list, function (e) { box.appendChild(e); });
@@ -6760,10 +6769,15 @@ $ReportScriptText = @'
   }
   function go(g, ev) {
     var to = g.getAttribute('data-to'), id = to || (g.getAttribute('href') || '').replace(/^#/, '');
-    var act = /^([a-z]+):(.*)$/.exec(g.getAttribute('data-go') || ''), e, box, st, cut;
+    var act = /^([a-z]+):(.*)$/.exec(g.getAttribute('data-go') || ''), e, box, st, cut, part;
     if (act && act[1] === 'prob') { filterProblems(act[2]); }
     else if (act && (act[1] === 'ev' || act[1] === 'evq')) {
-      each(d.querySelectorAll('.evl'), function (c) { c.checked = act[1] === 'evq' || act[2].indexOf(c.value) > -1; });
+      // ev:<levels> shows those levels, ev:<levels>:look only the events to look at and
+      // ev:<levels>:harm only the usually harmless ones; evq:<text> fills in the filter box
+      part = act[1] === 'ev' ? act[2].split(':') : ['123', 'all'];
+      each(d.querySelectorAll('.evl'), function (c) { c.checked = part[0].indexOf(c.value) > -1; });
+      box = d.getElementById('evk');
+      if (box) { box.value = part[1] === 'look' || part[1] === 'harm' ? part[1] : 'all'; }
       box = d.getElementById('evq');
       if (box) { box.value = act[1] === 'evq' ? act[2] : ''; }
       filterEvents();
@@ -6832,7 +6846,7 @@ $ReportScriptText = @'
   });
   d.addEventListener('change', function (ev) {
     var b = ev.target;
-    if (has(b, 'evl')) { filterEvents(); }
+    if (has(b, 'evl') || b.id === 'evk') { filterEvents(); }
     else if (b.id === 'evs') { sortEvents(b.value); }
     else if (has(b, 'aip')) { assistant(b.value, true); }
     else if (has(b, 'sel')) {
@@ -6935,6 +6949,57 @@ function Get-EventGuide {
         if ($Guides.ContainsKey($key)) { return $Guides[$key] }
     }
     return $null
+}
+
+function Test-EventHarmless {
+    # Whether a kind of event counts as usually harmless. Its built-in guide decides (the
+    # flag 'benign'), whatever an AI provider wrote about it. An event without a guide is
+    # rated by the AI provider's description, where there is one. With neither it is an
+    # event to look at. Pure.
+    param($Guide, $Ai)
+    if ($Guide) { return ([string]$Guide.Flag -eq 'benign') }
+    if ($Ai -and $Ai.Answer) { return [bool]$Ai.Answer.Harmless }
+    return $false
+}
+
+function Get-EventSplit {
+    # The events of a report in two parts: those to look at (Look) and those that are
+    # usually harmless (Harmless, see Test-EventHarmless). Each part has its events by level
+    # (Critical, Error, Warning), their sum (Events) and its kinds of event (Kinds).
+    # Harmless.Ai is how many of the harmless kinds were rated by the AI provider and not by
+    # a built-in guide. Marks says for every listed kind, in the order of Groups, whether it
+    # is harmless. -Events is what Get-ReportEventHistory returns, -AiItems the AI provider's
+    # descriptions by Get-AiGroupKey. The totals of a report count the kinds that are not
+    # listed too (More); nothing is known about those, so they are events to look at. Pure.
+    param($Events, $Guides, $AiItems = $null)
+    $names = 'Critical', 'Error', 'Warning'
+    $look = @{ Critical = 0.0; Error = 0.0; Warning = 0.0; Events = 0.0; Kinds = 0 }
+    $harmless = @{ Critical = 0.0; Error = 0.0; Warning = 0.0; Events = 0.0; Kinds = 0; Ai = 0 }
+    $marks = New-Object 'System.Collections.Generic.List[bool]'
+    $groups = @()
+    if ($Events) { $groups = @($Events.Groups | Where-Object { $_ }) }
+    foreach ($group in $groups) {
+        $guide = if ($Guides) { Get-EventGuide $Guides ([string]$group.Provider) ([int]$group.Id) } else { $null }
+        $written = if ($AiItems) { $AiItems[(Get-AiGroupKey $group)] } else { $null }
+        $is = Test-EventHarmless $guide $written
+        $marks.Add($is)
+        if (-not $is) { continue }
+        $level = [Math]::Max(1, [Math]::Min(3, [int]$group.Level))
+        $harmless[$names[$level - 1]] += [double]$group.Count
+        $harmless['Kinds'] = [int]$harmless['Kinds'] + 1
+        if (-not $guide) { $harmless['Ai'] = [int]$harmless['Ai'] + 1 }
+    }
+    $kinds = $groups.Count
+    if ($Events) { $kinds += [int]$Events.More }
+    foreach ($name in $names) {
+        $all = 0.0
+        if ($Events -and $Events.Counts) { $all = [double]$Events.Counts[$name] }
+        $look[$name] = [Math]::Max(0.0, $all - [double]$harmless[$name])
+        $look['Events'] = [double]$look['Events'] + [double]$look[$name]
+        $harmless['Events'] = [double]$harmless['Events'] + [double]$harmless[$name]
+    }
+    $look['Kinds'] = [Math]::Max(0, $kinds - [int]$harmless['Kinds'])
+    return @{ Look = $look; Harmless = $harmless; Marks = $marks.ToArray() }
 }
 
 function ConvertTo-HtmlText {
@@ -8571,25 +8636,44 @@ function ConvertTo-ReportHtml {
     else {
         $groups = @($events.Groups | Where-Object { $_ })
         $period = if ($events.First) { '{0} to {1}' -f (Format-ReportDate $events.First -DateOnly), (Format-ReportDate $events.Last -DateOnly) } else { 'No events found' }
-        $critical = [double]$events.Counts.Critical
-        $errors = [double]$events.Counts.Error
-        $warned = [double]$events.Counts.Warning
-        # A tile leads to the list of events, showing the level it counts; without a list
-        # there is nothing to lead to, and the tile is only a figure
+        # The events in two parts: those to look at, which the figures for the levels count,
+        # and the usually harmless ones, which have a figure of their own
+        $aiItems = @{}
+        if ($Report.Ai -and $Report.Ai.Items) { $aiItems = $Report.Ai.Items }
+        $split = Get-EventSplit -Events $events -Guides $Report.Guides -AiItems $aiItems
+        $critical = [double]$split.Look.Critical
+        $errors = [double]$split.Look.Error
+        $warned = [double]$split.Look.Warning
+        $aside = { param([double]$number) if ($number -gt 0) { 'and {0:N0} usually harmless' -f $number } else { '' } }
+        # A tile leads to the list of events, showing what it counts; without a list there
+        # is nothing to lead to, and the tile is only a figure
         $chart = ConvertTo-TimelineSvg -Days $events.Days
         $toList = if ($groups.Count -gt 0) { 'events' } else { '' }
         $toFiles = if (@($events.Sources | Where-Object { $_ }).Count -gt 0) { 'tb-Sources' } else { '' }
         [void]$h.Append('<div class="tiles">')
         [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Period' $period -Sub 'oldest to newest event' -Tone 'orange' -Wide -Small -Go $(if ($chart) { 'timeline' } else { '' }) -GoTip 'Click for the events over that time.'))
-        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Critical' ('{0:N0}' -f $critical) -Icon $(if ($critical -gt 0) { 'crit' } else { 'ok' }) -Tone $(if ($critical -gt 0) { 'crit' } else { 'ok' }) -Go $toList -Act 'ev:1' -GoTip 'Click for the list of the critical events.'))
-        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Error' ('{0:N0}' -f $errors) -Icon $(if ($errors -gt 0) { 'bad' } else { 'ok' }) -Tone $(if ($errors -gt 0) { 'bad' } else { 'ok' }) -Go $toList -Act 'ev:2' -GoTip 'Click for the list of the errors.'))
-        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Warning' ('{0:N0}' -f $warned) -Icon $(if ($warned -gt 0) { 'warn' } else { 'ok' }) -Tone $(if ($warned -gt 0) { 'warn' } else { 'ok' }) -Go $toList -Act 'ev:3' -GoTip 'Click for the list of the warnings.'))
-        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Kinds' ('{0:N0}' -f ($groups.Count + [int]$events.More)) -Sub ('{0:N0} listed below' -f $groups.Count) -Tone 'info' -Go $toList -Act 'ev:123' -GoTip 'Click for the whole list.'))
+        # In a narrow window the period has a row of its own, so that three figures follow twice
+        [void]$h.Append('<i class="tbn"></i>')
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Critical' ('{0:N0}' -f $critical) -Icon $(if ($critical -gt 0) { 'crit' } else { 'ok' }) -Tone $(if ($critical -gt 0) { 'crit' } else { 'ok' }) -Sub (& $aside ([double]$split.Harmless.Critical)) -Go $toList -Act 'ev:1:look' -GoTip 'Click for the list of the critical events to look at.'))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Error' ('{0:N0}' -f $errors) -Icon $(if ($errors -gt 0) { 'bad' } else { 'ok' }) -Tone $(if ($errors -gt 0) { 'bad' } else { 'ok' }) -Sub (& $aside ([double]$split.Harmless.Error)) -Go $toList -Act 'ev:2:look' -GoTip 'Click for the list of the errors to look at.'))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Warning' ('{0:N0}' -f $warned) -Icon $(if ($warned -gt 0) { 'warn' } else { 'ok' }) -Tone $(if ($warned -gt 0) { 'warn' } else { 'ok' }) -Sub (& $aside ([double]$split.Harmless.Warning)) -Go $toList -Act 'ev:3:look' -GoTip 'Click for the list of the warnings to look at.'))
+        # Seven figures do not fit one row in a window of ordinary width, and one alone in a
+        # second row would be as wide as the page. There the row ends here (the style says
+        # from which width on): the period and the events to look at above, the rest below.
+        [void]$h.Append('<i class="tbw"></i>')
+        $harmlessKinds = [int]$split.Harmless.Kinds
+        $harmlessNote = '{0:N0} kind(s) of event' -f $harmlessKinds
+        if ([int]$split.Harmless.Ai -gt 0) { $harmlessNote += ', {0:N0} rated by AI' -f [int]$split.Harmless.Ai }
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Harmless' ('{0:N0}' -f [double]$split.Harmless.Events) -Sub $harmlessNote -Icon 'ok' -Tone 'ok' -Go $(if ($harmlessKinds -gt 0) { $toList } else { '' }) -Act 'ev:123:harm' -GoTip 'Click for the list of the usually harmless events.'))
+        [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Kinds' ('{0:N0}' -f ($groups.Count + [int]$events.More)) -Sub ('{0:N0} to look at, {1:N0} usually harmless' -f [int]$split.Look.Kinds, $harmlessKinds) -Tone 'info' -Go $toList -Act 'ev:123' -GoTip 'Click for the whole list.'))
         [void]$h.Append((ConvertTo-ReportTileHtml $Report 'History' 'Sources' ('{0:N0}' -f $events.FilesRead) -Sub 'logs and archives' -Tone 'info' -Go $toFiles -GoTip 'Click for the logs and archives that were read.'))
         [void]$h.Append('</div><div class="grid">')
 
         $levelSeries = 'Critical', 'Errors', 'Warnings'
         $levelClass = 'fe1', 'fe2', 'fe3'
+        # The bars of the sources and the logs have a fourth, grey part: the usually harmless events
+        $partSeries = 'Critical', 'Errors', 'Warnings', 'Usually harmless'
+        $partClass = 'fe1', 'fe2', 'fe3', 'feh'
         if ($chart) {
             $timeline = Get-TimelineBucket -Days $events.Days
             $what = @{ day = ''; week = 'Week of '; month = 'Month of ' }[[string]$timeline.Unit]
@@ -8598,29 +8682,32 @@ function ConvertTo-ReportHtml {
                 [ordered]@{ Start = ($what + $bucket.Start.ToString('yyyy-MM-dd', $invariant)); Critical = ('{0:N0}' -f $bucket.Counts[0]); Error = ('{0:N0}' -f $bucket.Counts[1]); Warning = ('{0:N0}' -f $bucket.Counts[2]) }
             }
             $body = $chart + (ConvertTo-ReportKeyHtml -Name $levelSeries -Class $levelClass) + (ConvertTo-ReportTableHtml $Report 'Timeline' @($rows))
-            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'Timeline' $body -Caption ('Events in each {0}: the critical ones at the bottom, the errors on them, the warnings on top.' -f $timeline.Unit) -Size 'w3' -Id 'timeline'))
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'Timeline' $body -Caption (('Events in each {0}: the critical ones at the bottom, the errors on them, the warnings on top.' -f $timeline.Unit) + $(if ([double]$split.Harmless.Events -gt 0) { ' Every event is in it, the usually harmless ones too.' } else { '' })) -Size 'w3' -Id 'timeline'))
         }
 
         # Who wrote the events, and into which log: the listed kinds of event added up
         $perSource = @{}
         $perLog = @{}
-        foreach ($group in $groups) {
+        for ($i = 0; $i -lt $groups.Count; $i++) {
+            $group = $groups[$i]
             $level = [Math]::Max(1, [Math]::Min(3, [int]$group.Level))
+            # The part of the bar this kind of event goes to: its level, or the grey part
+            $slot = if ($split.Marks[$i]) { 3 } else { $level - 1 }
             foreach ($pair in @(@($perSource, [string]$group.Provider), @($perLog, [string]$group.Log))) {
                 $map = $pair[0]
                 $name = [string]$pair[1]
                 if (-not $name) { continue }
-                if (-not $map.ContainsKey($name)) { $map[$name] = @(0.0, 0.0, 0.0) }
-                $map[$name][$level - 1] += [double]$group.Count
+                if (-not $map.ContainsKey($name)) { $map[$name] = @(0.0, 0.0, 0.0, 0.0) }
+                $map[$name][$slot] += [double]$group.Count
             }
         }
         $stacked = {
             param($map, $most, $what)
             $all = foreach ($name in @($map.Keys)) {
                 $parts = $map[$name]
-                $sum = $parts[0] + $parts[1] + $parts[2]
+                $sum = $parts[0] + $parts[1] + $parts[2] + $parts[3]
                 @{ Name = ($name -replace '^Microsoft-Windows-', ''); Value = $parts; Sum = $sum; Text = ('{0:N0}' -f $sum)
-                    Tip = ('{0}: {1:N0} critical, {2:N0} errors, {3:N0} warnings.' -f $name, $parts[0], $parts[1], $parts[2])
+                    Tip = ('{0}: {1:N0} critical, {2:N0} errors and {3:N0} warnings to look at; {4:N0} usually harmless.' -f $name, $parts[0], $parts[1], $parts[2], $parts[3])
                     Go = $toList; Act = ('evq:{0}:"{1}"' -f $what, $name); GoTip = ('Click for the events of this {0}.' -f $what)
                 }
             }
@@ -8628,11 +8715,11 @@ function ConvertTo-ReportHtml {
         }
         $items = @(& $stacked $perSource 8 'source')
         if ($items.Count -gt 0) {
-            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'TopSources' (ConvertTo-BarListHtml -Item $items -Series $levelSeries -Class $levelClass) -Caption 'Events of the kinds listed below, by who wrote them.' -Size 'w2'))
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'TopSources' (ConvertTo-BarListHtml -Item $items -Series $partSeries -Class $partClass) -Caption 'Events of the kinds listed below, by who wrote them.' -Size 'w2'))
         }
         $items = @(& $stacked $perLog 6 'log')
         if ($items.Count -gt 0) {
-            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'ByLog' (ConvertTo-BarListHtml -Item $items -Series $levelSeries -Class $levelClass) -Caption 'The same events, by the log they are in.'))
+            [void]$h.Append((ConvertTo-ReportChartHtml $Report 'ByLog' (ConvertTo-BarListHtml -Item $items -Series $partSeries -Class $partClass) -Caption 'The same events, by the log they are in.'))
         }
         [void]$h.Append('</div>')
 
@@ -8640,15 +8727,14 @@ function ConvertTo-ReportHtml {
         if ($groups.Count -gt 0) {
             [void]$h.Append(('<h3 id="events" title="{0}">Events</h3>' -f (& $groupTip 'Events')))
             # Whether an AI provider described the events, and what it was sent
-            $aiItems = @{}
             if ($Report.Ai) {
-                if ($Report.Ai.Items) { $aiItems = $Report.Ai.Items }
                 $said = Get-AiSummaryText $Report.Ai
                 if ($Report.Ai.Off) { $said += ' The descriptions below are the built-in ones; the Ask AI row of every event puts the question to an assistant with one click.' }
                 else { $said += ' It was sent the log, source, ID, level, count and newest text of each kind of event, with the names and addresses of this machine taken out. The events it describes carry the mark AI. ' + (@($Report.Ai.Notes) -join ' ') }
                 [void]$h.Append(('<p class="hint aisum" title="{0}">{1}</p>' -f (& $tipOf 'Case' 'AiSum'), (& $e $said.Trim())))
             }
             [void]$h.Append('<div class="chips"><label title="Show or hide the critical events."><input type="checkbox" class="evl" value="1" checked="checked" /> Critical</label><label title="Show or hide the errors."><input type="checkbox" class="evl" value="2" checked="checked" /> Errors</label><label title="Show or hide the warnings."><input type="checkbox" class="evl" value="3" checked="checked" /> Warnings</label>')
+            [void]$h.Append('<label class="gap" for="evk" title="Which events the list shows: all of them, those to look at, or the usually harmless ones.">Show</label><select class="sel" id="evk" title="Which events the list shows: all of them, those to look at, or the usually harmless ones."><option value="all">All events</option><option value="look">To look at</option><option value="harm">Usually harmless</option></select>')
             [void]$h.Append('<input class="flt" id="evq" type="search" placeholder="Filter by source, ID or text" title="Type to show only the events that contain the text. source:name shows the events of one source and log:name those of one log; the bars of the charts above fill that in." />')
             [void]$h.Append('<label class="gap" for="evs" title="The order of the list.">Order</label><select class="sel" id="evs" title="The order of the list."><option value="sev">Most serious first</option><option value="new">Newest first</option><option value="cnt">Most frequent first</option><option value="src">By source</option></select>')
             [void]$h.Append(('<span class="gap"><span id="evn">{0}</span> shown</span></div>' -f $groups.Count))
@@ -8660,16 +8746,20 @@ function ConvertTo-ReportHtml {
             [void]$h.Append('</div><div id="evlist">')
             $levelName = @{ 1 = 'Critical'; 2 = 'Error'; 3 = 'Warning' }
             $levelIcon = @{ 1 = 'crit'; 2 = 'bad'; 3 = 'warn' }
-            # The most serious first and, within a level, the newest first: the order the list's own 'Order' box starts with
-            $ordered = @($groups | Sort-Object @{ Expression = { [int]$_.Level } }, @{ Expression = { $_.Last }; Descending = $true })
-            foreach ($group in $ordered) {
+            # The events to look at first, then the usually harmless ones; in each part the
+            # most serious first and, within a level, the newest first: the order the list's
+            # own 'Order' box starts with
+            $listed = @(for ($i = 0; $i -lt $groups.Count; $i++) { [pscustomobject]@{ Group = $groups[$i]; Harmless = [bool]$split.Marks[$i] } })
+            $ordered = @($listed | Sort-Object @{ Expression = { [int]$_.Harmless } }, @{ Expression = { [int]$_.Group.Level } }, @{ Expression = { $_.Group.Last }; Descending = $true })
+            foreach ($entry in $ordered) {
+                $group = $entry.Group
                 $guide = Get-EventGuide $Report.Guides $group.Provider $group.Id
                 $message = [string]$group.Message
                 $firstLine = ($message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1 -Wait)
                 $ai = $aiItems[(Get-AiGroupKey $group)]
                 $what = if ($guide) { $guide.Title } elseif ($ai) { [string]$ai.Answer.Title } else { [string]$firstLine }
                 if ($what.Length -gt 130) { $what = $what.Substring(0, 127) + '...' }
-                if ($guide -and $guide.Flag -eq 'benign') { $what += ' (usually harmless)' }
+                if ($entry.Harmless) { $what += ' (usually harmless)' }
                 $whatHtml = & $e $what
                 if ($ai) { $whatHtml += ' <span class="aim" title="{0}">AI</span>' -f (& $tipOf 'Case' 'AiMark') }
                 # An event without a guide of its own shows what the AI provider wrote, or,
@@ -8678,7 +8768,7 @@ function ConvertTo-ReportHtml {
                 $level = [Math]::Max(1, [Math]::Min(3, [int]$group.Level))
                 $caseTitle = 'Windows event {0} from {1} ({2})' -f $group.Id, $group.Provider, $levelName[$level]
                 if ($guide) { $caseTitle += ': ' + $guide.Title }
-                [void]$h.Append(('<details class="ev case l{0}" data-l="{0}" data-n="{9}" data-d="{4}" data-s="{6}" data-g="{10}" data-title="{1}"><summary><span class="x1">{2}{3}</span><span class="x2">{4}</span><span class="x3">{5:N0}</span><span class="x4">{6}</span><span class="x5">{7}</span><span class="x6">{8}</span></summary><div class="body">' -f $level, (& $e $caseTitle), (Get-ReportIcon $levelIcon[$level]), $levelName[$level], (Format-ReportDate $group.Last), $group.Count, (& $e $group.Provider), $group.Id, $whatHtml, (Format-Invariant ([double]$group.Count) '0'), (& $e $group.Log)))
+                [void]$h.Append(('<details class="ev case l{0}{11}" data-l="{0}" data-h="{12}" data-n="{9}" data-d="{4}" data-s="{6}" data-g="{10}" data-title="{1}"><summary><span class="x1">{2}{3}</span><span class="x2">{4}</span><span class="x3">{5:N0}</span><span class="x4">{6}</span><span class="x5">{7}</span><span class="x6">{8}</span></summary><div class="body">' -f $level, (& $e $caseTitle), (Get-ReportIcon $levelIcon[$level]), $levelName[$level], (Format-ReportDate $group.Last), $group.Count, (& $e $group.Provider), $group.Id, $whatHtml, (Format-Invariant ([double]$group.Count) '0'), (& $e $group.Log), $(if ($entry.Harmless) { ' hm' } else { '' }), $(if ($entry.Harmless) { '1' } else { '0' })))
                 $facts = [ordered]@{ First = (Format-ReportDate $group.First); Last = (Format-ReportDate $group.Last); Count = ('{0:N0}' -f $group.Count); Log = $group.Log }
                 [void]$h.Append((ConvertTo-ReportFieldHtml $Report 'Events' $facts))
                 # An event without a guide of its own gets the general one, with its own log,
@@ -11439,6 +11529,7 @@ function Invoke-ReportCollection {
     param($Platform)
     $missed = @()
     $done = @()
+    $kindsNote = ''
     # Reading is no preview, even in a preview. The switch is turned off for the whole script
     # while the step runs, not only here: started with -File, the script's scope is the global
     # one, and that is where the Windows modules behind many Get- commands look for it. Left
@@ -11477,7 +11568,8 @@ function Invoke-ReportCollection {
             $history = Get-ReportEventHistory
             $ReportData.Events = $history
             Write-Info ('{0:N0} critical, {1:N0} error and {2:N0} warning events of {3:N0} kinds, from {4:N0} logs and archive files.' -f $history.Counts.Critical, $history.Counts.Error, $history.Counts.Warning, (@($history.Groups).Count + $history.More), $history.FilesRead)
-            $done += '{0:N0} kinds of event' -f (@($history.Groups).Count + $history.More)
+            $kindsNote = '{0:N0} kinds of event' -f (@($history.Groups).Count + $history.More)
+            $done += $kindsNote
         }
         catch {
             $missed += 'the event history'
@@ -11497,6 +11589,20 @@ function Invoke-ReportCollection {
             $ReportData.Ai = @{ Off = ('the lookup failed: {0}' -f $_.Exception.Message); Items = @{} }
             Write-Info ('The AI provider could not be asked about the events: {0}' -f $_.Exception.Message) Yellow
         }
+
+        # How many of the events are to look at and how many are usually harmless: the
+        # figures the report's Event history shows, known once the AI provider has answered
+        try {
+            if ($ReportData.Events) {
+                if (-not $ReportGuides) { $script:ReportGuides = ConvertFrom-ReportGuide $ReportGuideText }
+                $described = @{}
+                if ($ReportData.Ai -and $ReportData.Ai.Items) { $described = $ReportData.Ai.Items }
+                $split = Get-EventSplit -Events $ReportData.Events -Guides $ReportGuides -AiItems $described
+                Write-Info ('To look at: {0:N0} event(s) of {1:N0} kind(s). Usually harmless: {2:N0} event(s) of {3:N0} kind(s).' -f [double]$split.Look.Events, [int]$split.Look.Kinds, [double]$split.Harmless.Events, [int]$split.Harmless.Kinds)
+                if ($kindsNote) { $done = @($done | ForEach-Object { if ($_ -eq $kindsNote) { '{0} ({1:N0} to look at)' -f $kindsNote, [int]$split.Look.Kinds } else { $_ } }) }
+            }
+        }
+        catch { Write-Verbose ('The events were not split into those to look at and the usually harmless ones: {0}' -f $_.Exception.Message) }
     }
     finally { $script:WhatIfPreference = $requested }
 

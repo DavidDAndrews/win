@@ -1,4 +1,5 @@
-2026.12.12.3
-- After a run clears the event logs, its own report no longer lists what it just cleared: only what was logged afterwards.
-- What a clearing took out stays saved in the work folder; -ReportAllEvents lists it in a report.
-- The report no longer lists the warnings PowerShell writes for the Windows modules Win-Maint loads (about 350 a run).
+2026.12.12.4
+- The report counts the usually harmless events apart: Critical, Errors and Warnings are the events to look at.
+- A new figure, Usually harmless, adds up the rest; the list shows them last and in grey, and its Show box picks either part.
+- The bars of the sources and the logs draw the usually harmless events in grey.
+- The Report step says how many kinds of event are to look at.

@@ -129,6 +129,8 @@ with sync_playwright() as p:
     for kind in ['crit', 'bad', 'warn', 'info']:
         counts[kind] = pg.eval_on_selector_all('#problems details.pc.v-' + kind, 'a => a.length')
     total = sum(counts.values())
+    # A report with one problem, or with none, has no buttons above its problem list
+    buttons = pg.eval_on_selector_all('#problems a.pfb[data-go="prob:all"]', 'a => a.length') > 0
     pg.evaluate('window.scrollTo(0, 0)')
     pg.click('header a.badge')
     pg.wait_for_timeout(200)
@@ -141,7 +143,7 @@ with sync_playwright() as p:
         shown = seen('#problems details.pc')
         only = seen('#problems details.pc.v-' + kind)
         on = pg.eval_on_selector_all('#problems a.pfb.on', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
-        if shown != counts[kind] or only != shown or on != ['prob:' + kind] or not inview('#problems') or pg.evaluate('location.hash') != '#problems':
+        if shown != counts[kind] or only != shown or on != (['prob:' + kind] if buttons else []) or not inview('#problems') or pg.evaluate('location.hash') != '#problems':
             wrong.append('the %s line of the summary shows %s of %s problems, marked %s' % (kind, shown, counts[kind], on))
     slices = pg.eval_on_selector_all('#summary svg path.go', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
     for go in slices:
@@ -150,20 +152,45 @@ with sync_playwright() as p:
         pg.wait_for_timeout(200)
         if seen('#problems details.pc') != counts[go.split(':')[1]] or not inview('#problems'):
             wrong.append('the slice %s shows %s problems' % (go, seen('#problems details.pc')))
-    pg.click('#problems a.pfb[data-go="prob:all"]')
+    if buttons:
+        pg.click('#problems a.pfb[data-go="prob:all"]')
     if seen('#problems details.pc') != total:
         wrong.append('"All" does not bring every problem back')
     print('drilldown problems:', counts, 'slices', slices)
     levels = {}
     for lv in ['1', '2', '3']:
         levels[lv] = pg.eval_on_selector_all('#evlist details.ev.l' + lv, 'a => a.length')
+    # Every event's level and whether it is usually harmless (data-h), in the order of the page
+    kinds = pg.eval_on_selector_all('#evlist details.ev', 'a => a.map(function (x) { return [x.getAttribute("data-l"), x.getAttribute("data-h")]; })')
+    harmless = len([k for k in kinds if k[1] == '1'])
+    shown = 'a => a.filter(function (x) { return x.offsetParent !== null; }).map(function (x) { return x.getAttribute("data-h"); })'
+    # A tile says which levels its click shows and, after a second colon, which part: the
+    # events to look at (look) or the usually harmless ones (harm)
     for go in pg.eval_on_selector_all('#history a.tile[data-go^="ev:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })'):
         pg.evaluate('window.scrollTo(0, 0)')
         pg.click('#history a.tile[data-go="%s"]' % go)
         pg.wait_for_timeout(200)
-        want = sum(levels[lv] for lv in go.split(':')[1])
+        part = (go.split(':') + ['all'])[2]
+        want = len([k for k in kinds if k[0] in go.split(':')[1] and (part == 'all' or (k[1] == '1') == (part == 'harm'))])
         if seen('#evlist details.ev') != want or not inview('#events'):
             wrong.append('the tile %s shows %s of %s events' % (go, seen('#evlist details.ev'), want))
+        if pg.input_value('#evk') != part:
+            wrong.append('the tile %s leaves the Show box at %s' % (go, pg.input_value('#evk')))
+    # The Show box by hand: the events to look at, the usually harmless ones, all of them
+    for part, want in [('look', len(kinds) - harmless), ('harm', harmless), ('all', len(kinds))]:
+        pg.select_option('#evk', part)
+        got = pg.eval_on_selector_all('#evlist details.ev', shown)
+        if len(got) != want or (part == 'look' and '1' in got) or (part == 'harm' and '0' in got):
+            wrong.append('Show "%s" lists %s events, wanted %s' % (part, len(got), want))
+    # The list as it opens, and in the order "Most serious first": the harmless ones last
+    pg.select_option('#evs', 'sev')
+    order = [k[1] for k in pg.eval_on_selector_all('#evlist details.ev', 'a => a.map(function (x) { return [x.getAttribute("data-l"), x.getAttribute("data-h")]; })')]
+    if order != sorted(order) or [k[1] for k in kinds] != sorted(k[1] for k in kinds):
+        wrong.append('the usually harmless events are not last in the list: %s' % order)
+    # A bar of a source that holds harmless events has its grey part
+    grey = pg.eval_on_selector_all('#history .bf.feh', 'a => a.filter(function (x) { return x.offsetWidth > 0; }).length')
+    if harmless and grey < 2:
+        wrong.append('%s grey parts in the bars of the sources and logs, with %s harmless kinds' % (grey, harmless))
     bars = pg.eval_on_selector_all('#history a.go[data-go^="evq:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
     for go in bars[:3] + bars[-1:]:
         pg.evaluate('window.scrollTo(0, 0)')
@@ -176,7 +203,7 @@ with sync_playwright() as p:
         if len(got) != want or want == 0 or set(got) != {value} or pg.input_value('#evq') != go[4:]:
             wrong.append('the bar %s shows %s, wanted %s of that %s' % (go, got, want, field))
     pg.fill('#evq', '')
-    print('drilldown events:', levels, 'bars', len(bars))
+    print('drilldown events:', levels, 'usually harmless', harmless, 'bars', len(bars))
     table = pg.eval_on_selector_all('#machine a.go[data-go^="tq:"]', 'a => a.map(function (x) { return x.getAttribute("data-go"); })')
     if table:
         go = table[0]
