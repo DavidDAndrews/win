@@ -1,15 +1,12 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.11.3",
+  "version": "2026.12.12.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 962591, "sha256": "0c6dac334fc31b10a6412b26605dcdfada22e0371f63a1cc56a493526ae3ae82" }
+    { "name": "Win-Maint.ps1", "size": 969350, "sha256": "dab681d51e942f6051cc2bd20dad04d6811b8a8982060df4ccfc2bcd747600c3" }
   ],
   "notes": [
-    "The update is safer: the kit list is signed, the new script is checked before it replaces the old one, and the old one comes back if the new one does not start.",
-    "New at the question: what is new in the version, and \"Skip this version\". -AutoUpdate installs without asking, for runs nobody watches.",
-    "Win-Maint's folder now gets permissions of its own, so that only administrators can change the script that runs as administrator.",
-    "Get-Help shows the script's help again, and a relative -IsoPath or -WorkFolder still points to the same place after an update or the restart as administrator.",
-    "The report's Options line no longer shows switches the script passes to itself, or the address given with -UpdateSource."
+    "A Claude API key that is scoped to the whole organization works now: \"AI key\" and -SetAiKey take the ID of the workspace to use (-AiWorkspace for one run).",
+    "The key test says what such a key needs, and its messages no longer end in two full stops."
   ],
-  "signature": "bpxWQ+iLPpvVgD7dK3Rb3bQVntmbFi0F7AuDpPpbCbFnmR6yTOLzdMFMOXwb5D05gcaYbp7lvxNWeVPcgmjIR2s/p8YsUbbq1gkeGsAoDEibxpNndGiNKLkbJ216YwLHgcSgX43TEuKR9iyDiqp5E7De8nMFjl2iJ+kN8+4em0cBHxsv5WylokowUTb3YcAWDNk11O9D8QFs+QZYhJyt2YB/K45LBtl6R1nc3TMeBx552JcAlGvIBhqEOE4NqXVTLYrwH9dJa6Z7DVVDd4wEtGO2/AO7A1i5KpzRRAmEP/aBNhKe+s5J3XVVXxnGhZXFr73sVYuefl450FlgpQ370GgMT+JdgAF9Sv1WvCWDHOZthozEeybFBWpBxuBI/wJDojWk5gF23j2L+ziehA94sSPV5emaqqbzXQ+JEdWnlx2WivHiqTLNHgcp6OBvlC2y9SLVW6pef06PbKFoL+V+y/hDZYq3GRvoUIdUDUOlbsL5q2/PFaL2fY86o0ev17AI"
+  "signature": "R5R5WFoc1ob/7xahNA+CBh3yyqJtZYoDG8ZGElZ7n5DLYHlpIWj3OLdEbKX5NIhq6DAVuOvIALtUxO/YpIn4kIgSKGTCv2pzSItLugMnPgCfcscj9b2xXx88j4I82bUOjQq2+EE8LP6y7EjjsJGrMHZDDMcipBZuOfEueuFL7zLvXsy07pZrEgPbwjxYR6gQfAwuwKD+Hj42TFjliWiZ6kajWIQk+Sxm1UDXXCnq9DDWPb2Y6MleqKeNdsVOyQ7U275EpeVM8Rjz0jumByhsNwt+QVNBW/C3pnTxZxnge9OyvUCRldDehMzGVfuPBYIuSF3WD+Otc7XVhqQEZIDHCG1u+nZRbP8Pu7zB7JLJt3KCLFubUTMeJ3HBR0OSFxPllPGP5c2KCmOxJk7nucj1YXIUjpRk8yNJRKlINo9FZkIo+y05RuGo1JR6paCIvOKFiZFHOnuXFqWfENRRCBsIReugyJHkFnlay89g4LbPXKxfYRgc+kb+txe/2eL0x8dV"
 }
