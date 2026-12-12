@@ -158,10 +158,10 @@ not replaced. A Win-Maint that the launcher has just installed or checked does n
 |---|---|---|
 | Component store repair | Finds a repair image for this machine (the work folder, then Microsoft, then the ISO share; see below), runs `DISM /RestoreHealth` with it as the only source, falls back to Windows Update if that isn't enough, then `sfc /scannow` | `-SkipRepair` |
 | Volume check | A full check (`chkdsk /f`) of every fixed volume: at once if nothing is using it, otherwise at the next restart, before Windows starts (see below) | `-SkipVolumeRepair`, or `-SkipBootCheck` to only scan |
-| Cleanup | Archives and clears the event logs; deletes temp files, caches, dumps, old logs, the Windows Update download cache, recycle bins and user profiles unused for 30 days. VSS shadow copies (restore points, previous versions of files) are kept unless `-DeleteShadowCopies` is given | `-SkipCleanup`, or one of `-SkipEventLogs`, `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipRecycleBin` |
-| Windows Update | Installs the updates Windows offers (PSWindowsUpdate module). Repairs Windows Update first when asked to (`-RepairWindowsUpdate`), and without being asked when it is found not to be working (see below) | `-SkipWindowsUpdate` |
+| Cleanup | Archives and clears the event logs (a log Windows lets nobody clear is named and left); deletes temp files, caches, dumps, old logs, the Windows Update download cache, recycle bins and user profiles unused for 30 days. VSS shadow copies (restore points, previous versions of files) are kept unless `-DeleteShadowCopies` is given | `-SkipCleanup`, or one of `-SkipEventLogs`, `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipRecycleBin` |
+| Windows Update | Downloads and installs the updates Windows offers, through Windows' own update interface, and shows how far each update is (see below). Repairs Windows Update first when asked to (`-RepairWindowsUpdate`), and without being asked when it is found not to be working (see below) | `-SkipWindowsUpdate` |
 | Disk Cleanup | Runs `cleanmgr` with a fixed set of handlers (not the recycle bin: the Cleanup step empties it). A Disk Cleanup window that stops doing anything is given the focus, as a click on it would, and stopped if it stays idle for 8 minutes; the run goes on either way | `-SkipCleanMgr` |
-| Report | Reads the machine for the report: hardware, configuration and metrics, disk use by folder, and the event history from the live and the archived event logs. With a stored API key it also asks an AI provider to describe the events (see below). It changes nothing on the machine, so it runs in a preview too | `-SkipReport`; `-NoAiLookup` for the AI part |
+| Report | Reads the machine for the report: hardware, configuration and metrics, disk use by folder, and the events since the event logs were last cleared. With a stored API key it also asks an AI provider to describe the events (see below). It changes nothing on the machine, so it runs in a preview too | `-SkipReport`; `-NoAiLookup` for the AI part |
 | Summary, report and restart | Status and time of each step, disk space before and after; the report is written and shown (see below); then a restart | `-NoRestart`, `-NoReportOpen` |
 
 A step that fails doesn't stop the run; the summary and the report show it. `-WhatIf` works for
@@ -181,6 +181,25 @@ Where a long restart is unwelcome, untick **Disk check at restart** in the windo
 `-SkipBootCheck`. The NTFS volumes are then scanned while Windows runs, and a repair is
 scheduled only for a volume where the scan finds something. With `-NoRestart` the scheduled
 check waits for whenever the machine is next restarted.
+
+### Windows Update progress
+
+Updates are downloaded and installed one after the other, and the window's bar is the update
+that is being worked on: its title, which one of how many it is, and its own percentage (for a
+download also how much of it has arrived). In a console window the same is a line that is
+redrawn, and the log gets a line when an update begins and one every two minutes while it
+lasts.
+
+A large update can stand at one figure for a long time. After a minute without a change the
+line says for how long, and whether Windows is still working on it: Win-Maint looks at the
+programs that install updates (Windows' servicing, the installer, and whatever the update
+services start) and says **Windows is still working on it** while they use the processor, and
+**no sign of work** when they do not. It never ends an update itself.
+
+Updates are found, downloaded and installed through Windows' own update interface, which every
+Windows has. The PSWindowsUpdate module, which earlier versions fetched from the PowerShell
+Gallery, is no longer needed. Windows Update does not install anything for a remote PowerShell
+session; start Win-Maint at the machine, over Remote Desktop, or from a scheduled task.
 
 ### Windows Update repair
 
@@ -239,10 +258,14 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
   **Network** (adapters, shares, printers), **Activity** (load, processes, services) and
   **Software** (programs, start-up programs, scheduled tasks). **Everything** shows all of them
   on one page.
-- **Event history**: the critical, error and warning events of the event logs and of every
-  archive of them (the ones this script keeps before it clears the logs, and the ones Windows
-  makes): totals, a chart of the events over time, the sources and the logs with the most
+- **Event history**: the critical, error and warning events since Win-Maint last cleared the
+  event logs: totals, a chart of the events over time, the sources and the logs with the most
   events, and the events grouped by kind with how often, first and last time, and a description.
+  A run that clears the logs lists what they held (it reads its own archive of them), and the
+  next report goes on from there, so an error that was cleared does not come back in every
+  later report. The archives stay on disk, and `-ReportAllEvents` lists the events of all of
+  them again. What Windows wrote about Win-Maint itself is left out: PowerShell's record of the
+  script's text and commands, and what a run asked WMI that the machine has no answer for.
   More than 300 events (by source and ID) that are common on Windows machines have a
   description, 123 of them in all, built into the script so that they are there offline: what
   the event means, the technical detail, recommendations and what to do. Every other event gets the general description, with the

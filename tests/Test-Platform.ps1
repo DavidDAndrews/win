@@ -14,10 +14,10 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
-foreach ($name in '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
-    $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1
+foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
+    $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
     . ([scriptblock]::Create($a.Extent.Text))
 }
 
@@ -529,6 +529,90 @@ foreach ($f in @(
     $got = Get-FolderProtectionPlan -Folder $f.Folder -Default 'C:\Win-Maint' -IsNew ([bool]$f.New) -Preview ([bool]$f.Preview)
     if ($got -ne $f.Want) { $bad++; 'FAIL folder plan {0}: {1} <> {2}' -f $f.T, $got, $f.Want } else { 'ok   folder plan {0,-36} {1}' -f $f.T, $got }
 }
+
+# Windows Update: what is shown while an update is downloaded or installed
+function Test-Update([string]$What, [string]$Want, [string]$Got) {
+    if ($Got -ne $Want) { $script:bad++; 'FAIL update progress {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   update progress {0}' -f $What }
+}
+$long = '2026-12 Cumulative Update for Windows 11 Version 26H2 for arm64-based Systems (KB5143584)'
+$view = Get-UpdateProgressText -Kind Download -Index 1 -Count 5 -Title $long -Percent 37.4 -Done (120MB) -Total (320MB) -Elapsed 75
+Test-Update 'a download: which update' 'Windows Update: downloading update 2 of 5' $view.Activity
+Test-Update 'a download: its own share and bytes' ($long + ' - 37% (120.0 MB of 320.0 MB)') $view.Status
+Test-Update 'a download: the bar is the update''s own' '37.4' ([string]$view.Percent)
+Test-Update 'a download: the line for the log' '37% (120.0 MB of 320.0 MB) after 1 min' $view.Line
+$view = Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Elapsed 600 -Quiet 240 -Working 'Yes'
+Test-Update 'an installation that stands still while Windows works' 'Update A - 20%, no change for 4 min: Windows is still working on it' $view.Status
+Test-Update 'the same in the log' '20% after 10 min, no change for 4 min: Windows is still working on it' $view.Line
+Test-Update 'an installation with no sign of work' 'Update A - 20%, no change for 4 min and no sign of work' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Elapsed 600 -Quiet 240 -Working 'No').Status
+Test-Update 'at 100% and not through: it is finishing' 'Update A - 100%, finishing for 10 min: Windows is still working on it|100% after 14 min, finishing for 10 min: Windows is still working on it' ((Get-UpdateProgressText -Kind Install -Index 4 -Count 5 -Title 'Update A' -Percent 100 -Elapsed 840 -Quiet 600 -Working 'Yes') | ForEach-Object { $_.Status + '|' + $_.Line })
+Test-Update 'standing still, not yet known whether at work' 'Update A - 20%, no change for 2 min' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Quiet 120).Status
+Test-Update 'a short pause is not worth a word' 'Update A - 20%' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Quiet 30 -Working 'No').Status
+Test-Update 'an installation shows no bytes' 'Windows Update: installing update 3 of 3|Update A - 100%' ((Get-UpdateProgressText -Kind Install -Index 2 -Count 3 -Title 'Update A' -Percent 100 -Done 5 -Total 10) | ForEach-Object { $_.Activity + '|' + $_.Status })
+Test-Update 'a share above 100 or below 0' '100|0' ((Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent 140).Percent, (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent -5).Percent -join '|')
+Test-Update 'a download whose size is not known yet' 'x - 0%' (Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'x' -Percent 0 -Done 0 -Total 0).Status
+Test-Update 'a very long title is cut' '90' ([string](((Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title ('T' * 200) -Percent 1).Status -replace ' - 1%$', '').Length))
+Test-Update 'work between two looks' 'True|False' ((Test-UpdateBusy -Before 10 -After 10.6), (Test-UpdateBusy -Before 10 -After 10.2) -join '|')
+
+# Which programs count as working on an update: those named, the hosts of the update
+# services and whatever those started; never this run itself
+$t0 = [datetime]'2026-12-12 02:00:00'
+function New-TestProcess([int]$Id, [int]$Parent, [string]$Name, [double]$Seconds, [int]$Minute) { [pscustomobject]@{ Id = $Id; Parent = $Parent; Name = $Name; Seconds = $Seconds; Started = $t0.AddMinutes($Minute) } }
+$running = @(
+    (New-TestProcess 4 0 'System' 900 -600), (New-TestProcess 700 4 'services' 5 -590),
+    (New-TestProcess 1000 700 'svchost' 10 -580),        # the host of Windows Update
+    (New-TestProcess 1100 1000 'MRT' 40 1),              # an installer it started, under a name of its own
+    (New-TestProcess 1110 1100 'helper' 3 2),            # and what that started
+    (New-TestProcess 2000 700 'svchost' 7 -570),         # another service's host
+    (New-TestProcess 2100 2000 'backup' 500 -100),       # somebody else's work
+    (New-TestProcess 3000 700 'TiWorker' 20 1),          # a worker known by name
+    (New-TestProcess 5000 1000 'powershell' 60 0),       # this run, started from the same host
+    (New-TestProcess 5100 5000 'powershell' 30 0),       # its engine: this process
+    (New-TestProcess 5200 5100 'cmd' 9 1),               # something this process started
+    (New-TestProcess 1200 1000 'old' 77 -900)            # older than the host: its number was used again
+)
+Test-Update 'workers: what the host started and the known names, without this run and what started it' '63' ([string](Get-UpdateWorkerTime -Process $running -HostId 1000 -Name 'TiWorker', 'msiexec' -Self 5100))
+Test-Update 'workers: with no process of its own to leave out, everything under the host counts' '172' ([string](Get-UpdateWorkerTime -Process $running -HostId 1000 -Name 'TiWorker' -Self 0))
+Test-Update 'workers: nothing listed, nothing counted' '0' ([string](Get-UpdateWorkerTime -Process @() -HostId 1000 -Name 'TiWorker' -Self 5100))
+Test-Update 'workers: a host that is not running' '20' ([string](Get-UpdateWorkerTime -Process $running -HostId 4321 -Name 'TiWorker' -Self 5100))
+
+# The loop that watches a download, with a stand-in for what Windows Update hands back
+$script:shown = New-Object System.Collections.Generic.List[string]
+$script:said = New-Object System.Collections.Generic.List[string]
+function Test-LiveConsole { return $false }
+function Write-ProgressLine { param([double]$Percent, [string]$Status, [switch]$Clear) }
+function Set-UiProgress { param([string]$Activity, [string]$Status = '', [double]$Percent = -1, [switch]$Done) $script:shown.Add(('{0}|{1}|{2}' -f $Activity, $Status, $Percent)) }
+function Write-Info { param([string]$Message, [string]$ForegroundColor = 'Gray') $script:said.Add($Message) }
+function Get-UpdateActivity { return 0.0 }
+$script:jobSteps = @(
+    @{ I = 0; P = 0; D = 0; T = 100MB }, @{ I = 0; P = 50; D = 50MB; T = 100MB }, @{ I = 1; P = 10; D = 20MB; T = 200MB }, @{ I = 1; P = 100; D = 200MB; T = 200MB }
+)
+function New-TestJob {
+    $job = [pscustomobject]@{ Step = 0 }
+    Add-Member -InputObject $job -MemberType ScriptProperty -Name IsCompleted -Value { $this.Step -ge $script:jobSteps.Count }
+    Add-Member -InputObject $job -MemberType ScriptMethod -Name GetProgress -Value {
+        $s = $script:jobSteps[$this.Step]
+        $this.Step++
+        [pscustomobject]@{ CurrentUpdateIndex = $s.I; CurrentUpdatePercentComplete = $s.P; CurrentUpdateBytesDownloaded = $s.D; CurrentUpdateBytesToDownload = $s.T }
+    }
+    return $job
+}
+$rows = @([pscustomobject]@{ Title = 'First update' }, [pscustomobject]@{ Title = 'Second update' })
+Wait-UpdateJob -Job (New-TestJob) -Kind Download -Row $rows
+Test-Update 'the loop: a line when each update begins' 'Downloading 1 of 2: First update;Downloading 2 of 2: Second update' ($script:said -join ';')
+Test-Update 'the loop: the bar follows the update it is at' 'Windows Update: downloading update 1 of 2|First update - 0% (0 KB of 100.0 MB)|0;Windows Update: downloading update 1 of 2|First update - 50% (50.0 MB of 100.0 MB)|50;Windows Update: downloading update 2 of 2|Second update - 10% (20.0 MB of 200.0 MB)|10;Windows Update: downloading update 2 of 2|Second update - 100% (200.0 MB of 200.0 MB)|100' ($script:shown -join ';')
+# Updates that are through between two looks, and after the last one, still get their line
+$script:said.Clear(); $script:shown.Clear()
+$script:jobSteps = @(@{ I = 1; P = 30; D = 3MB; T = 10MB }, @{ I = 3; P = 60; D = 6MB; T = 10MB })
+Wait-UpdateJob -Job (New-TestJob) -Kind Download -Row @(1..6 | ForEach-Object { [pscustomobject]@{ Title = ('Update {0}' -f $_) } })
+Test-Update 'the loop: every update has its line, seen or not' 'Downloading 1 of 6: Update 1;Downloading 2 of 6: Update 2;Downloading 3 of 6: Update 3;Downloading 4 of 6: Update 4;Downloading 5 of 6: Update 5;Downloading 6 of 6: Update 6' ($script:said -join ';')
+Test-Update 'the loop: the bar shows the one it is at' 'Windows Update: downloading update 2 of 6|Update 2 - 30% (3.0 MB of 10.0 MB)|30;Windows Update: downloading update 4 of 6|Update 4 - 60% (6.0 MB of 10.0 MB)|60' ($script:shown -join ';')
+$script:jobSteps = @(
+    @{ I = 0; P = 0; D = 0; T = 100MB }, @{ I = 0; P = 50; D = 50MB; T = 100MB }, @{ I = 1; P = 10; D = 20MB; T = 200MB }, @{ I = 1; P = 100; D = 200MB; T = 200MB }
+)
+$script:said.Clear(); $script:shown.Clear()
+$UpdateBeatSeconds = 0
+Wait-UpdateJob -Job (New-TestJob) -Kind Install -Row $rows
+Test-Update 'the loop: an installation, with a line for the log now and then' 'Installing 1 of 2: First update|  0% after 1 s|  50% after 1 s|Installing 2 of 2: Second update|  10% after 1 s|  100% after 1 s' ((@($script:said) -replace 'after \d+ s', 'after 1 s') -join '|')
 
 "$bad failure(s) in $($cases.Count) platform cases"
 exit $bad

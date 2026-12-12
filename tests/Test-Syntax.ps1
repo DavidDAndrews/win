@@ -5,6 +5,9 @@
     because Windows PowerShell 5.1 reads the file as ANSI, and on help that Get-Help would
     not show: no help at all (a comment line directly above the help block, such as
     "#Requires", hides the whole of it) or a parameter without its description.
+    And on a pipeline that Select-Object -First (or -Index) cuts short: it ends the commands
+    before it by an exception, and Windows PowerShell writes a warning (ID 4100, "System
+    error.") into its own event log each time. With -Wait they finish and nothing is written.
 .EXAMPLE
     pwsh -NoProfile -File tests/Test-Syntax.ps1
 #>
@@ -41,8 +44,19 @@ elseif ($ast.ParamBlock -and $help.Parameters.Count -gt 0) {
 }
 "help problems: $($helpProblems.Count)"
 $helpProblems | ForEach-Object { '  ' + $_ }
+# Select-Object -First without -Wait (in the code; a command inside a text is not one)
+$commandAst = [System.Management.Automation.Language.CommandAst]
+$parameterAst = [System.Management.Automation.Language.CommandParameterAst]
+$cut = @($ast.FindAll({ param($n) $n -is $commandAst }, $true) | Where-Object {
+        $given = @($_.CommandElements | Where-Object { $_ -is $parameterAst } | ForEach-Object { $_.ParameterName })
+        $_.GetCommandName() -in 'Select-Object', 'select' -and
+        @($given | Where-Object { $_ -match '^(F|Fi|Fir|Firs|First|Ind|Inde|Index)$' }).Count -gt 0 -and
+        @($given | Where-Object { $_ -match '^(W|Wa|Wai|Wait)$' }).Count -eq 0
+    })
+"pipelines cut short (Select-Object -First without -Wait): $($cut.Count)"
+$cut | ForEach-Object { '  line {0}: {1}' -f $_.Extent.StartLineNumber, $_.Extent.Text }
 if (Get-Module -ListAvailable PSScriptAnalyzer) {
     Invoke-ScriptAnalyzer -Path $Path -Severity Warning, Error | Group-Object RuleName | ForEach-Object { '{0,3} {1}' -f $_.Count, $_.Name }
-    Invoke-ScriptAnalyzer -Path $Path -Severity Warning, Error | Where-Object { $_.RuleName -notin 'PSAvoidUsingWriteHost','PSUseShouldProcessForStateChangingFunctions','PSUseSingularNouns','PSAvoidUsingEmptyCatchBlock','PSUseBOMForUnicodeEncodedFile' } | ForEach-Object { '{0}:{1} {2}' -f $_.Line, $_.RuleName, $_.Message } | Select-Object -First 30
+    Invoke-ScriptAnalyzer -Path $Path -Severity Warning, Error | Where-Object { $_.RuleName -notin 'PSAvoidUsingWriteHost','PSUseShouldProcessForStateChangingFunctions','PSUseSingularNouns','PSAvoidUsingEmptyCatchBlock','PSUseBOMForUnicodeEncodedFile' } | ForEach-Object { '{0}:{1} {2}' -f $_.Line, $_.RuleName, $_.Message } | Select-Object -First 30 -Wait
 }
-exit ([int]($errors.Count -gt 0 -or $nonAscii -gt 0 -or $bareLf -gt 0 -or $helpProblems.Count -gt 0))
+exit ([int]($errors.Count -gt 0 -or $nonAscii -gt 0 -or $bareLf -gt 0 -or $helpProblems.Count -gt 0 -or $cut.Count -gt 0))

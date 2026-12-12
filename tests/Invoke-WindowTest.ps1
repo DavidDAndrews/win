@@ -231,7 +231,7 @@ try {
             'tick' {
                 # A real mouse click: toggling through UI Automation changes the tick without
                 # the click the window reacts to
-                $found = Get-Tick $parts[1] | Select-Object -First 1
+                $found = Get-Tick $parts[1] | Select-Object -First 1 -Wait
                 if (-not $found) { throw ("tick box '{0}' not found" -f $parts[1]) }
                 if (-not $found.Box.Current.IsEnabled) { throw ("tick box '{0}' is disabled" -f $parts[1]) }
                 $null = [WinMaintTest.Ui]::SetForegroundWindow([IntPtr]$found.Window.Current.NativeWindowHandle)

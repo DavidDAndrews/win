@@ -18,6 +18,9 @@
     set aside and comes back when asked for; a second file that cannot be put in place puts
     the first one back; nothing is left over.
 
+    It also holds, because it has a folder to try them in, the cases of the check the
+    cleanup uses for "is this folder empty?" (Test-FolderEmpty).
+
     The pure rules (what a kit list says, what is decided and said) are in Test-Platform.ps1.
     Exit code: the number of failures.
 .EXAMPLE
@@ -33,13 +36,13 @@ $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 $wanted = 'ConvertTo-KitNote', 'ConvertFrom-KitList', 'Get-KitSigningText', 'Test-KitSignature', 'Compare-KitVersion', 'Test-AiEndpoint',
     'Get-Sha256Text', 'Test-ScriptText', 'Get-WebClient', 'ConvertFrom-WebTask', 'Get-WebContent', 'Get-PublishedKit',
-    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit'
+    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit', 'Test-FolderEmpty'
 $loaded = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $loaded[$f.Name] = $true }
 }
 foreach ($name in '$ScriptVersion', '$UpdateListName', '$UpdateScriptName', '$UpdateCheckSeconds', '$UpdateFileSeconds', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$UpdateAsideSuffix') {
-    $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1
+    $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
     if (-not $a) { throw "$name is not in the script." }
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -294,6 +297,16 @@ try {
     Test-That 'a swap that fails halfway leaves the installed script' (-not $saved.Ok -and [bool]$saved.Problem -and [IO.File]::ReadAllText($target) -eq $oldScript -and $names -eq ('Extra.txt, ' + $UpdateScriptName)) ('{0} | {1}' -f $saved.Problem, $names)
 
     Test-That 'every request went to this machine''s own server' ($state.Requests.Count -gt 20) ('{0} requests' -f $state.Requests.Count)
+
+    # The cleanup's question "is this folder empty?", asked without a pipeline that is cut short
+    $hollow = Join-Path $WorkFolder 'hollow'
+    $null = New-Item -ItemType Directory -Path $hollow
+    Test-That 'a folder with nothing in it is empty' (Test-FolderEmpty $hollow)
+    $null = New-Item -ItemType Directory -Path (Join-Path $hollow 'inner')
+    $withFolder = Test-FolderEmpty $hollow
+    [IO.File]::WriteAllText((Join-Path (Join-Path $hollow 'inner') 'file.txt'), 'x')
+    Test-That 'a folder that holds a folder or a file is not' (-not $withFolder -and -not (Test-FolderEmpty (Join-Path $hollow 'inner')))
+    Test-That 'a folder that is not there does not count as empty' (-not (Test-FolderEmpty (Join-Path $WorkFolder 'no such folder')))
 }
 finally {
     $state.Stop = $true

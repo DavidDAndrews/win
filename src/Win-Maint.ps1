@@ -58,7 +58,8 @@
          the Windows Update download cache, recycle bins and user profiles unused for
          -ProfileAge days. VSS shadow copies (restore points, previous versions of files) are
          kept unless -DeleteShadowCopies asks for them to go.
-      4. Windows Update through the PSWindowsUpdate module. Windows Update itself is repaired
+      4. Windows Update, through Windows' own update interface, with the progress of each
+         update shown as it is downloaded and installed. Windows Update itself is repaired
          first (Microsoft's reset procedure: services, BITS queue, SoftwareDistribution and
          catroot2, the update libraries) when -RepairWindowsUpdate asks for it, and without
          being asked when it is found not to be working: a service it needs is disabled, it
@@ -176,6 +177,11 @@
 .PARAMETER NoReportOpen
     Don't open the report in the browser when the run ends, or at the next sign-in after a
     restart. It is still written.
+
+.PARAMETER ReportAllEvents
+    The report lists the events of every archive Win-Maint keeps in the work folder too.
+    Without it the report lists the events since the event logs were last cleared by
+    Win-Maint: what they held before is in the report of the run that cleared them.
 
 .PARAMETER SetAiKey
     Asks for the AI provider, its API key and its model, checks the key with the provider and
@@ -313,6 +319,7 @@ param(
     [switch]$SkipCleanMgr,
     [switch]$SkipReport,
     [switch]$NoReportOpen,
+    [switch]$ReportAllEvents,
     [switch]$NoAiLookup,
     [string]$AiProvider = '',
     [string]$AiModel = '',
@@ -417,7 +424,7 @@ $ErrorActionPreference = 'Stop'
 # "What if: Set Alias" line for every alias when they auto-load.
 $requestedWhatIf = $WhatIfPreference
 $WhatIfPreference = $false
-foreach ($module in 'CimCmdlets', 'Storage', 'Dism', 'Microsoft.PowerShell.Management', 'PSWindowsUpdate') {
+foreach ($module in 'CimCmdlets', 'Storage', 'Dism', 'Microsoft.PowerShell.Management') {
     Import-Module -Name $module -ErrorAction SilentlyContinue
 }
 $WhatIfPreference = $requestedWhatIf
@@ -432,7 +439,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.1'
+$ScriptVersion = '2026.12.12.2'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -1338,7 +1345,7 @@ function Save-RemoteFile {
 
         try {
             if ($ShareUrl -and ($attempt -gt 1 -or ((Get-Date) - $urlTime).TotalMinutes -gt 40)) {
-                $fresh = Get-ShareFileList -ShareUrl $ShareUrl | Where-Object { $_.Name -eq $Item.Name } | Select-Object -First 1
+                $fresh = Get-ShareFileList -ShareUrl $ShareUrl | Where-Object { $_.Name -eq $Item.Name } | Select-Object -First 1 -Wait
                 if (-not $fresh) { throw ('{0} is no longer in the share.' -f $Item.Name) }
                 if ($fresh.Size -ne $total -or $fresh.QuickXorHash -ne $Item.QuickXorHash) {
                     throw ('{0} changed in the share during the download. Run the script again.' -f $Item.Name)
@@ -1783,7 +1790,7 @@ function Get-MicrosoftCatalogItem {
         $unpacked = Join-Path $folder 'out'
         New-Item -ItemType Directory -Path $unpacked -Force -WhatIf:$false | Out-Null
         $null = & (Join-Path $env:windir 'System32\expand.exe') $cab '-F:*' $unpacked
-        $xmlFile = Get-ChildItem -LiteralPath $unpacked -File | Sort-Object Length -Descending | Select-Object -First 1
+        $xmlFile = Get-ChildItem -LiteralPath $unpacked -File | Sort-Object Length -Descending | Select-Object -First 1 -Wait
         if (-not $xmlFile) { throw 'The catalog could not be unpacked.' }
         $xml = New-Object xml
         $xml.Load($xmlFile.FullName)
@@ -1803,7 +1810,7 @@ function Get-MicrosoftCatalogItem {
             @{ Edition = 'Professional'; Language = $Platform.Language },
             @{ Edition = $edition; Language = 'en-us' },
             @{ Edition = 'Professional'; Language = 'en-us' })) {
-        $pick = $entries | Where-Object { [string]$_.Edition -eq $try.Edition -and [string]$_.LanguageCode -eq $try.Language } | Select-Object -First 1
+        $pick = $entries | Where-Object { [string]$_.Edition -eq $try.Edition -and [string]$_.LanguageCode -eq $try.Language } | Select-Object -First 1 -Wait
         if ($pick) {
             if ($try.Edition -ne $edition -or $try.Language -ne $Platform.Language) {
                 Write-Info ('Microsoft has no {0} {1} image; using {2} {3}.' -f $edition, $Platform.Language, $try.Edition, $try.Language) Yellow
@@ -2011,10 +2018,10 @@ function Select-InstallImage {
 
     $pick = $null
     foreach ($choice in $choices) {
-        $pick = $sameType | Where-Object { (Get-EditionFamily $_.EditionId) -eq $choice } | Select-Object -First 1
+        $pick = $sameType | Where-Object { (Get-EditionFamily $_.EditionId) -eq $choice } | Select-Object -First 1 -Wait
         if ($pick) { break }
     }
-    if (-not $pick) { $pick = $sameType | Select-Object -First 1 }
+    if (-not $pick) { $pick = $sameType | Select-Object -First 1 -Wait }
 
     [pscustomobject]@{
         Index        = $pick.ImageIndex
@@ -2246,7 +2253,7 @@ function Invoke-FullVolumeCheck {
     # lines are shown; the indented counts and timings are left out.
     try {
         $logged = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Chkdsk'; StartTime = $since.AddSeconds(-2) } -ErrorAction Stop |
-            Where-Object { $_.Message -match ('\b{0}:' -f $Letter) } | Select-Object -First 1
+            Where-Object { $_.Message -match ('\b{0}:' -f $Letter) } | Select-Object -First 1 -Wait
         if ($logged) {
             foreach ($line in @($logged.Message -split '\r?\n' | Where-Object { $_ -match '^\S' })) { Write-Info ('    ' + $line.TrimEnd()) DarkGray }
         }
@@ -2326,6 +2333,19 @@ function Invoke-VolumeRepair {
 #endregion
 
 #region Cleanup
+function Test-FolderEmpty {
+    # Whether a folder holds nothing at all. A folder that cannot be read counts as not
+    # empty. Asked without a pipeline: Get-ChildItem | Select-Object -First 1 -Wait would write a
+    # warning into PowerShell's own event log for every folder (see the gotchas).
+    param([string]$Path)
+    try {
+        $entries = [IO.Directory]::EnumerateFileSystemEntries($Path).GetEnumerator()
+        try { return (-not $entries.MoveNext()) }
+        finally { $entries.Dispose() }
+    }
+    catch { return $false }
+}
+
 function Remove-OldFiles {
     # Deletes files under each path (wildcards allowed) last written before the cutoff, then the
     # folders left empty. One -WhatIf line per folder instead of one per file.
@@ -2344,7 +2364,7 @@ function Remove-OldFiles {
             $files | Remove-Item -Force -ErrorAction SilentlyContinue -WhatIf:$false
             Get-ChildItem -LiteralPath $folder.FullName -Directory -Recurse -Force -ErrorAction SilentlyContinue |
                 Sort-Object { $_.FullName.Length } -Descending |
-                Where-Object { -not (Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue | Select-Object -First 1) } |
+                Where-Object { Test-FolderEmpty $_.FullName } |
                 Remove-Item -Force -ErrorAction SilentlyContinue -WhatIf:$false
             Write-Info ('{0}: {1} file(s), {2}' -f $folder.FullName, $files.Count, (Format-Size $bytes))
         }
@@ -2371,24 +2391,31 @@ function Invoke-EventLogArchive {
     # writes to its error output goes into the transcript as a PowerShell error with this
     # script's line number, also when it is redirected to $null
     $session = [Diagnostics.Eventing.Reader.EventLogSession]::GlobalSession
-    $failed = 0
+    $kept = New-Object System.Collections.Generic.List[string]
     $number = 0
     foreach ($log in $logs) {
         $number++
         Set-UiProgress -Activity 'Archiving and clearing event logs' -Status $log.LogName -Percent (100.0 * $number / $logs.Count)
         $file = Join-Path $archive ($invalid.Replace($log.LogName, '_') + '.evtx')
+        $stage = 'exported'
         try {
             # The export does not replace a file that is there
             if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -WhatIf:$false }
             $session.ExportLog($log.LogName, [Diagnostics.Eventing.Reader.PathType]::LogName, '*', $file)
+            $stage = 'cleared'
             $session.ClearLog($log.LogName)
         }
         catch {
-            $failed++
-            Write-Verbose ('Event log {0} not archived or cleared: {1}' -f $log.LogName, $_.Exception.Message)
+            $reason = $_.Exception
+            while ($reason.InnerException) { $reason = $reason.InnerException }
+            # Windows gives nobody the right to clear some of its logs
+            $why = if ($reason -is [UnauthorizedAccessException]) { 'Windows does not let anyone clear it' } else { ([string]$reason.Message).Trim().TrimEnd('.') }
+            $kept.Add(('{0} (not {1}: {2})' -f $log.LogName, $stage, $why))
         }
     }
-    Write-Info ('Archived and cleared {0} log(s) to {1}; {2} could not be exported or cleared.' -f ($logs.Count - $failed), $archive, $failed)
+    Write-Info ('Archived and cleared {0} log(s) to {1}; {2} could not be exported or cleared.' -f ($logs.Count - $kept.Count), $archive, $kept.Count)
+    foreach ($one in @($kept | Select-Object -First 8 -Wait)) { Write-Info ('  {0}' -f $one) }
+    if ($kept.Count -gt 8) { Write-Info ('  and {0} more' -f ($kept.Count - 8)) }
 }
 
 function Clear-UpdateDownloadCache {
@@ -2468,8 +2495,14 @@ function Invoke-Cleanup {
     if (-not $SkipRecycleBin) {
         Write-Section 'Recycle bins'
         foreach ($letter in Get-FixedVolume) {
-            # Fails on a drive with no recycle bin, and on Server Core, which has no shell
-            try { Clear-RecycleBin -DriveLetter $letter -Force -ErrorAction Stop }
+            # Fails on a drive with no recycle bin, and on Server Core, which has no shell.
+            # Asked quietly: an error that ends the command would leave a warning in
+            # PowerShell's own event log for every such drive.
+            try {
+                $problem = @()
+                Clear-RecycleBin -DriveLetter $letter -Force -ErrorAction SilentlyContinue -ErrorVariable problem
+                foreach ($one in @($problem)) { Write-Verbose ('Recycle bin on {0}: {1}' -f $letter, $one.Exception.Message) }
+            }
             catch { Write-Verbose ('Recycle bin on {0}: {1}' -f $letter, $_.Exception.Message) }
         }
     }
@@ -2544,6 +2577,16 @@ $UpdateLibraries = @(
 # once it is older than $UpdateBackupAge days
 $UpdateBackupSuffix = '.WinMaint.bak'
 $UpdateBackupAge = 7
+# While an update is downloaded or installed (see Wait-UpdateJob)
+$UpdateBeatSeconds = 120       # a long download or installation writes a line into the log this often
+$UpdateQuietSeconds = 60       # nothing changed for this long: the line says whether Windows is at work
+$UpdateLookSeconds = 15        # how far apart the two looks at the update programs are
+$UpdateBusySeconds = 0.5       # processor seconds between two looks that count as work
+$UpdateIdleSeconds = 90        # no work seen for this long: "no sign of work" (one quiet look is not enough)
+# The programs that download and install updates, and the services whose host programs do
+# by name; whatever those services start counts too, whatever it is called (see Get-UpdateWorkerTime)
+$UpdateWorkers = @('TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'wuauclt', 'msiexec', 'MpSigStub', 'MpCmdRun', 'MRT', 'wusa', 'DismHost', 'SetupHost', 'WindowsUpdateBox')
+$UpdateWorkerServices = @('wuauserv', 'BITS', 'DoSvc', 'msiserver', 'TrustedInstaller')
 $UpdateRepaired = $false
 
 function ConvertTo-ErrorCodeText {
@@ -2671,7 +2714,7 @@ function Get-UpdateRepairReason {
     # The three newest installations that came to an end: all failed, each with an error of
     # Windows Update's own. A failure for another reason (network, a restart that is due, the
     # update's own installer) is not a fault the reset would mend.
-    $latest = @($History | Where-Object { $_.Operation -eq 1 -and $_.Result -ge 2 -and $_.Date -gt $Now.AddDays(-$Days) } | Select-Object -First 3)
+    $latest = @($History | Where-Object { $_.Operation -eq 1 -and $_.Result -ge 2 -and $_.Date -gt $Now.AddDays(-$Days) } | Select-Object -First 3 -Wait)
     if ($latest.Count -eq 3 -and -not @($latest | Where-Object { $_.Result -ne 4 -or (Get-UpdateErrorKind $_.Code) -ne 'Agent' })) {
         $codes = @($latest | ForEach-Object { $_.Code } | Select-Object -Unique) -join ', '
         [pscustomobject]@{ Text = 'the last 3 update installations failed ({0})' -f $codes; Repair = $true }
@@ -2789,22 +2832,40 @@ function Get-UpdateSearchError {
     # found that is a failed search; with updates found it is a warning. Pure, for the tests.
     param([int]$ResultCode, [int]$Count, [string[]]$Codes = @())
     if ($ResultCode -eq 2 -or $Count -gt 0) { return '' }
-    $first = @($Codes | Where-Object { $_ }) | Select-Object -First 1
+    $first = @($Codes | Where-Object { $_ }) | Select-Object -First 1 -Wait
     if ($first) { return $first }
     return '0x80004005'
 }
 
+function ConvertTo-UpdateRow {
+    # One update of Windows Update's own interface the way the list shows it: KB, Size, Title.
+    # Update is the update itself, which is what gets downloaded and installed.
+    param($Update)
+    $numbers = @(foreach ($number in $Update.KBArticleIDs) { 'KB' + [string]$number })
+    $bytes = 0.0
+    try { $bytes = [double]$Update.MaxDownloadSize } catch { $bytes = 0.0 }
+    [pscustomobject]@{
+        KB     = ($numbers -join ', ')
+        Size   = $(if ($bytes -gt 0) { Format-Size $bytes } else { '' })
+        Title  = [string]$Update.Title
+        Update = $Update
+    }
+}
+
 function Invoke-UpdateSearch {
-    # Looks for updates. Returns them, or the error with its code and what kind of error it is;
-    # Warnings holds the codes of a search that found updates although one source failed.
-    # Windows Update's own interface is asked first, because it says when a search fails.
-    # PSWindowsUpdate does not: with a Windows Update service that could not start, version
-    # 2.2.1.5 waited four minutes and returned nothing and no error, and with an update server
-    # that could not be reached it reported 0 updates. Both read as "no updates". It is only
-    # asked for the list when there is something to list.
+    # Looks for updates. Returns them (see ConvertTo-UpdateRow) with the update session they
+    # belong to, or the error with its code and what kind of error it is; Warnings holds the
+    # codes of a search that found updates although one source failed. Windows Update's own
+    # interface is asked, because it says when a search fails. The PSWindowsUpdate module,
+    # which did this up to 2026.12.12.1, does not: with a Windows Update service that could
+    # not start, its version 2.2.1.5 waited four minutes and returned nothing and no error,
+    # and with an update server that could not be reached it reported 0 updates.
     Set-UiProgress -Activity 'Windows Update' -Status 'Looking for updates'
     try {
-        $found = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
+        $session = New-Object -ComObject Microsoft.Update.Session
+        try { $session.ClientApplicationID = 'Win-Maint' }
+        catch { Write-Verbose ('The update session was not named: {0}' -f $_.Exception.Message) }
+        $found = $session.CreateUpdateSearcher().Search('IsInstalled=0 and IsHidden=0')
         $codes = @()
         if ([int]$found.ResultCode -ne 2) {
             foreach ($warning in $found.Warnings) { $codes += ConvertTo-ErrorCodeText ([int]$warning.HResult) }
@@ -2814,9 +2875,8 @@ function Invoke-UpdateSearch {
         if ($code) {
             return [pscustomobject]@{ Failed = $true; Updates = @(); Code = $code; Kind = (Get-UpdateErrorKind $code); Message = 'the search ended with errors and found nothing'; Warnings = @() }
         }
-        $updates = @()
-        if ($found.Updates.Count -gt 0) { $updates = @(Get-WindowsUpdate) }
-        return [pscustomobject]@{ Failed = $false; Updates = $updates; Code = ''; Kind = ''; Message = ''; Warnings = $codes }
+        $updates = @(foreach ($update in $found.Updates) { ConvertTo-UpdateRow $update })
+        return [pscustomobject]@{ Failed = $false; Updates = $updates; Session = $session; Code = ''; Kind = ''; Message = ''; Warnings = $codes }
     }
     catch {
         $code = Get-ErrorCodeText $_
@@ -2824,41 +2884,326 @@ function Invoke-UpdateSearch {
     }
 }
 
+function Get-UpdateWorkerTime {
+    # The processor seconds of the programs that work on updates, out of a list of all
+    # processes (-Process: Id, Parent, Name without .exe, Seconds, Started). They are the
+    # programs named in -Name, the hosts of the update services (-HostId) and everything
+    # those started, to any depth: an update brings its own installer, under any name. Left
+    # out are this script's own process (-Self), what it started and what started it; on an
+    # older Windows the update service shares its host with the task scheduler, which may
+    # have started this run. A process counts as started by another only if it is not older
+    # than it: process numbers are used again. Pure.
+    param([object[]]$Process = @(), [int[]]$HostId = @(), [string[]]$Name = @(), [int]$Self = 0)
+    $byId = @{}
+    $children = @{}
+    foreach ($one in $Process) {
+        if (-not $one) { continue }
+        $byId[[int]$one.Id] = $one
+    }
+    foreach ($one in $Process) {
+        if (-not $one) { continue }
+        $parent = $byId[[int]$one.Parent]
+        if ($null -eq $parent -or [int]$one.Id -eq [int]$one.Parent) { continue }
+        if ($parent.Started -and $one.Started -and [datetime]$one.Started -lt [datetime]$parent.Started) { continue }
+        if (-not $children.ContainsKey([int]$one.Parent)) { $children[[int]$one.Parent] = New-Object System.Collections.Generic.List[int] }
+        $children[[int]$one.Parent].Add([int]$one.Id)
+    }
+    $below = {
+        param([int[]]$From)
+        $found = New-Object 'System.Collections.Generic.HashSet[int]'
+        $queue = New-Object System.Collections.Generic.Queue[int]
+        foreach ($id in $From) { if ($found.Add($id)) { $queue.Enqueue($id) } }
+        while ($queue.Count -gt 0) {
+            $id = $queue.Dequeue()
+            if ($children.ContainsKey($id)) { foreach ($child in $children[$id]) { if ($found.Add($child)) { $queue.Enqueue($child) } } }
+        }
+        return , $found
+    }
+    $mine = New-Object 'System.Collections.Generic.HashSet[int]'
+    if ($Self -gt 0) {
+        $mine = & $below @($Self)
+        # and what started this process, upwards
+        $at = $Self
+        $steps = 0
+        while ($byId.ContainsKey($at) -and $steps -lt 32) {
+            $up = [int]$byId[$at].Parent
+            if ($up -le 0 -or $up -eq $at -or -not $byId.ContainsKey($up)) { break }
+            if ($byId[$up].Started -and $byId[$at].Started -and [datetime]$byId[$at].Started -lt [datetime]$byId[$up].Started) { break }
+            [void]$mine.Add($up)
+            $at = $up
+            $steps++
+        }
+    }
+    $workers = & $below @($HostId | Where-Object { $byId.ContainsKey([int]$_) })
+    $seconds = 0.0
+    foreach ($one in $Process) {
+        if (-not $one) { continue }
+        $id = [int]$one.Id
+        if ($mine.Contains($id)) { continue }
+        if ($workers.Contains($id) -or [string]$one.Name -in $Name) { $seconds += [double]$one.Seconds }
+    }
+    return $seconds
+}
+
+function Get-UpdateActivity {
+    # The processor seconds that the programs which download and install updates have used
+    # so far (see Get-UpdateWorkerTime). Two looks a while apart say whether something is
+    # at work on an update whose percentage stands still (Test-UpdateBusy).
+    try {
+        $hosts = @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -in $UpdateWorkerServices -and $_.ProcessId } | ForEach-Object { [int]$_.ProcessId })
+        $list = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | ForEach-Object {
+                [pscustomobject]@{
+                    Id      = [int]$_.ProcessId
+                    Parent  = [int]$_.ParentProcessId
+                    Name    = ([string]$_.Name -replace '\.exe$', '')
+                    Seconds = ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000000
+                    Started = $_.CreationDate
+                }
+            })
+        return (Get-UpdateWorkerTime -Process $list -HostId $hosts -Name $UpdateWorkers -Self $PID)
+    }
+    catch {
+        Write-Verbose ('The update programs were not looked at: {0}' -f $_.Exception.Message)
+        return 0.0
+    }
+}
+
+function Test-UpdateBusy {
+    # Whether the update programs did work between two looks (Get-UpdateActivity). Pure.
+    param([double]$Before, [double]$After)
+    return (($After - $Before) -ge $UpdateBusySeconds)
+}
+
+function Get-UpdateProgressText {
+    # What is shown while Windows Update downloads or installs one update. Activity, Status
+    # and Percent are for the window and for the line a console redraws: the bar is that
+    # update's own percentage. Line is the same for the log. -Index counts from 0. -Done and
+    # -Total are the bytes of a download, below 0 when not known. -Elapsed: the seconds this
+    # update has taken. -Quiet: the seconds since anything changed; from $UpdateQuietSeconds
+    # on the texts say so, and with -Working 'Yes' or 'No' whether Windows is at work on it,
+    # which is how an update that is slow is told from one that hangs. An update that stands
+    # at 100% and is not through is finishing: Windows Update counts a large update as
+    # installed long before Windows' servicing is done with it. Pure.
+    param([ValidateSet('Download', 'Install')][string]$Kind, [int]$Index, [int]$Count, [string]$Title, [double]$Percent,
+        [double]$Done = -1, [double]$Total = -1, [double]$Elapsed = 0, [double]$Quiet = 0, [string]$Working = '')
+    $share = [Math]::Max(0.0, [Math]::Min(100.0, $Percent))
+    $name = (([string]$Title) -replace '\s+', ' ').Trim()
+    if ($name.Length -gt 90) { $name = $name.Substring(0, 87) + '...' }
+    $how = '{0:N0}%' -f $share
+    if ($Kind -eq 'Download' -and $Total -gt 0 -and $Done -ge 0) { $how += ' ({0} of {1})' -f (Format-Size $Done), (Format-Size $Total) }
+    $still = ''
+    if ($Quiet -ge $UpdateQuietSeconds) {
+        $still = $(if ($share -ge 100) { ', finishing for {0}' } else { ', no change for {0}' }) -f (Format-Duration $Quiet)
+        if ($Working -eq 'Yes') { $still += ': Windows is still working on it' }
+        elseif ($Working -eq 'No') { $still += ' and no sign of work' }
+    }
+    return @{
+        Activity = ('Windows Update: {0} update {1} of {2}' -f $(if ($Kind -eq 'Download') { 'downloading' } else { 'installing' }), ($Index + 1), $Count)
+        Status   = ('{0} - {1}{2}' -f $name, $how, $still)
+        Percent  = $share
+        Line     = ('{0} after {1}{2}' -f $how, (Format-Duration $Elapsed), $still)
+    }
+}
+
+function Get-UpdateCallback {
+    # What Windows Update is given to call while it downloads or installs in the background.
+    # The calls do nothing: the progress is asked for (Wait-UpdateJob). But the interface
+    # wants something it can call, and takes an object with a default method.
+    if (-not ('WinMaint.UpdateCallback' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace WinMaint {
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.AutoDispatch)]
+    public class UpdateCallback {
+        [DispId(0)]
+        public void Invoke(object job, object args) { }
+    }
+}
+'@
+    }
+    return (New-Object WinMaint.UpdateCallback)
+}
+
+function Wait-UpdateJob {
+    # Waits for a download or an installation that Windows Update runs in the background, and
+    # shows how far it is, one update at a time: in the window the bar of the update it is
+    # at, in a console window a line that is redrawn, and in the log a line when an update
+    # begins and one every $UpdateBeatSeconds while it lasts. When nothing has changed for
+    # $UpdateQuietSeconds the texts say for how long, and whether the update programs are at
+    # work (Get-UpdateActivity). It never ends an update itself: a large one can stand at one
+    # percentage for a long time. -Row: the updates in the order they were handed over.
+    param($Job, [ValidateSet('Download', 'Install')][string]$Kind, [object[]]$Row)
+    $liveConsole = Test-LiveConsole
+    $verb = if ($Kind -eq 'Download') { 'Downloading' } else { 'Installing' }
+    $index = -1
+    $began = Get-Date
+    $changed = $began
+    $beat = $began
+    $last = ''
+    # Worked: when the update programs were last seen at work; Known: a second look was taken
+    $look = @{ At = $began; Seconds = (Get-UpdateActivity); Worked = $began; Known = $false }
+    try {
+        while (-not $Job.IsCompleted) {
+            $now = Get-Date
+            $progress = $null
+            try { $progress = $Job.GetProgress() }
+            catch { Write-Verbose ('The progress was not given: {0}' -f $_.Exception.Message) }
+            if ($progress) {
+                $at = [Math]::Max(0, [Math]::Min($Row.Count - 1, [int]$progress.CurrentUpdateIndex))
+                $percent = [double]$progress.CurrentUpdatePercentComplete
+                $done = -1.0
+                $total = -1.0
+                if ($Kind -eq 'Download') {
+                    $done = [double]$progress.CurrentUpdateBytesDownloaded
+                    $total = [double]$progress.CurrentUpdateBytesToDownload
+                }
+                if ($at -gt $index) {
+                    # The update before is through; this one begins. Every update gets its
+                    # line, also one that was through between two looks.
+                    if ($liveConsole) { Write-ProgressLine -Clear }
+                    for ($passed = $index + 1; $passed -le $at; $passed++) {
+                        Write-Info ('{0} {1} of {2}: {3}' -f $verb, ($passed + 1), $Row.Count, $Row[$passed].Title)
+                    }
+                    $index = $at
+                    $began = $now
+                    $changed = $now
+                    $beat = $now
+                }
+                $key = '{0}|{1}|{2}' -f $at, $percent, $done
+                if ($key -ne $last) {
+                    $last = $key
+                    $changed = $now
+                }
+                if (($now - $look.At).TotalSeconds -ge $UpdateLookSeconds) {
+                    $seconds = Get-UpdateActivity
+                    if (Test-UpdateBusy -Before $look.Seconds -After $seconds) { $look.Worked = $now }
+                    $look.At = $now
+                    $look.Seconds = $seconds
+                    $look.Known = $true
+                }
+                # At work as long as work was seen lately: an installation also waits for the disk
+                $working = if (-not $look.Known) { '' } elseif (($now - $look.Worked).TotalSeconds -le $UpdateIdleSeconds) { 'Yes' } else { 'No' }
+                $view = Get-UpdateProgressText -Kind $Kind -Index $at -Count $Row.Count -Title $Row[$at].Title -Percent $percent -Done $done -Total $total -Elapsed ($now - $began).TotalSeconds -Quiet ($now - $changed).TotalSeconds -Working $working
+                Set-UiProgress -Activity $view.Activity -Status $view.Status -Percent $view.Percent
+                if (($now - $beat).TotalSeconds -ge $UpdateBeatSeconds) {
+                    $beat = $now
+                    if ($liveConsole) { Write-ProgressLine -Clear }
+                    Write-Info ('  {0}' -f $view.Line) DarkGray
+                }
+                if ($liveConsole) { Write-ProgressLine -Percent $view.Percent -Status $view.Status }
+            }
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    finally {
+        if ($liveConsole) { Write-ProgressLine -Clear }
+    }
+    # Those that went through after the last look
+    for ($passed = $index + 1; $passed -lt $Row.Count; $passed++) {
+        Write-Info ('{0} {1} of {2}: {3}' -f $verb, ($passed + 1), $Row.Count, $Row[$passed].Title)
+    }
+}
+
 function Invoke-UpdateInstall {
-    # Installs the updates that were found. Returns how many were installed, how many failed
-    # and the error codes Windows Update's history gives for the failures.
-    param([int]$Count)
-    $activity = 'Installing {0} update(s)' -f $Count
-    Set-UiProgress -Activity $activity -Status 'Starting'
-    $since = (Get-Date).AddSeconds(-5)
-    $state = @{ Seen = 0; Installed = @{}; Failed = @{} }
-    # One line comes back per update and stage (accepted, downloaded, installed)
-    Install-WindowsUpdate -AcceptAll -IgnoreReboot -Confirm:$false | ForEach-Object {
-        $state.Seen++
-        $stage = if ($_.PSObject.Properties['Result']) { [string]$_.Result } else { '' }
-        $title = if ($_.PSObject.Properties['Title']) { [string]$_.Title } else { '' }
-        if ($stage -eq 'Installed') { $state.Installed[$title] = $true }
-        elseif ($stage -eq 'Failed') { $state.Failed[$title] = $true }
-        Set-UiProgress -Activity $activity -Status ('{0}: {1}' -f $stage, $title) -Percent ([Math]::Min(99, 100.0 * $state.Seen / (3 * [Math]::Max(1, $Count))))
-        $_
-    } | Out-Host
-    $codes = @(Get-UpdateHistory | Where-Object { $_.Operation -eq 1 -and $_.Result -eq 4 -and $_.Date -ge $since -and $_.Code } |
-            ForEach-Object { $_.Code } | Select-Object -Unique)
-    [pscustomobject]@{ Installed = $state.Installed.Count; Failed = $state.Failed.Count; Codes = $codes }
+    # Downloads and installs the updates that were found, through Windows Update's own
+    # interface and in the background, so that the progress of each update can be shown
+    # while it lasts (Wait-UpdateJob). -Session: the update session of the search; -Row: its
+    # updates (ConvertTo-UpdateRow). Returns how many were installed, how many failed, the
+    # error codes of the failures and whether Windows wants a restart to finish.
+    param($Session, [object[]]$Row)
+    $outcome = @{ Installed = 0; Failed = 0; Restart = $false; Codes = (New-Object System.Collections.Generic.List[string]) }
+    $keep = {
+        param($code)
+        $text = ConvertTo-ErrorCodeText $code
+        if ($text -and -not $outcome.Codes.Contains($text)) { $outcome.Codes.Add($text) }
+        return $text
+    }
+    # An update that may ask a person something cannot be installed with nobody there
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($one in $Row) {
+        $asks = $false
+        try { $asks = [bool]$one.Update.InstallationBehavior.CanRequestUserInput }
+        catch { $asks = $false }
+        if ($asks) {
+            Write-Info ('Left for Settings > Windows Update, because it may ask a question: {0}' -f $one.Title) Yellow
+            continue
+        }
+        try { if (-not $one.Update.EulaAccepted) { $one.Update.AcceptEula() } }
+        catch { Write-Verbose ('Licence terms not accepted for {0}: {1}' -f $one.Title, $_.Exception.Message) }
+        $rows.Add($one)
+    }
+    if ($rows.Count -gt 0) {
+        $callback = Get-UpdateCallback
+        # 1. Download what is not on the machine yet
+        $need = @($rows.ToArray() | Where-Object { -not $_.Update.IsDownloaded })
+        if ($need.Count -gt 0) {
+            try {
+                $list = New-Object -ComObject Microsoft.Update.UpdateColl
+                foreach ($one in $need) { [void]$list.Add($one.Update) }
+                $downloader = $Session.CreateUpdateDownloader()
+                $downloader.Updates = $list
+                $job = $downloader.BeginDownload($callback, $callback, $null)
+                Wait-UpdateJob -Job $job -Kind Download -Row $need
+                $result = $downloader.EndDownload($job)
+                for ($i = 0; $i -lt $need.Count; $i++) {
+                    $one = $result.GetUpdateResult($i)
+                    if ([int]$one.ResultCode -notin 2, 3) {
+                        $outcome.Failed++
+                        Write-Info ('Not downloaded ({0}): {1}' -f (& $keep ([int]$one.HResult)), $need[$i].Title) Yellow
+                    }
+                }
+            }
+            catch {
+                $outcome.Failed += $need.Count
+                Write-Info ('Downloading the updates failed: {0} ({1})' -f ([string]$_.Exception.Message).Trim(), (& $keep (Get-ErrorCodeText $_))) Yellow
+            }
+        }
+        # 2. Install what is on the machine
+        $ready = @($rows.ToArray() | Where-Object { $_.Update.IsDownloaded })
+        if ($ready.Count -gt 0) {
+            try {
+                $list = New-Object -ComObject Microsoft.Update.UpdateColl
+                foreach ($one in $ready) { [void]$list.Add($one.Update) }
+                $installer = $Session.CreateUpdateInstaller()
+                $installer.Updates = $list
+                try {
+                    $installer.AllowSourcePrompts = $false
+                    $installer.ForceQuiet = $true
+                }
+                catch { Write-Verbose ('The installer was not set to quiet: {0}' -f $_.Exception.Message) }
+                $job = $installer.BeginInstall($callback, $callback, $null)
+                Wait-UpdateJob -Job $job -Kind Install -Row $ready
+                $result = $installer.EndInstall($job)
+                $outcome.Restart = [bool]$result.RebootRequired
+                for ($i = 0; $i -lt $ready.Count; $i++) {
+                    $one = $result.GetUpdateResult($i)
+                    if ([int]$one.ResultCode -in 2, 3) {
+                        $outcome.Installed++
+                        Write-Info ('Installed: {0}' -f $ready[$i].Title) Green
+                    }
+                    else {
+                        $outcome.Failed++
+                        Write-Info ('Not installed ({0}): {1}' -f (& $keep ([int]$one.HResult)), $ready[$i].Title) Yellow
+                    }
+                }
+            }
+            catch {
+                $outcome.Failed += $ready.Count
+                Write-Info ('Installing the updates failed: {0} ({1})' -f ([string]$_.Exception.Message).Trim(), (& $keep (Get-ErrorCodeText $_))) Yellow
+            }
+        }
+    }
+    Set-UiProgress -Activity 'Windows Update'
+    [pscustomobject]@{ Installed = $outcome.Installed; Failed = $outcome.Failed; Codes = $outcome.Codes.ToArray(); Restart = $outcome.Restart }
 }
 
 function Invoke-WindowsUpdate {
-    if (-not (Get-Module -ListAvailable -Name PSWindowsUpdate)) {
-        if (-not (Confirm-Action 'PSWindowsUpdate' 'Install the module from the PowerShell Gallery')) { return }
-        $nuget = Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue |
-            Where-Object { $_.Version -ge [version]'2.8.5.201' }
-        if (-not $nuget) {
-            Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope AllUsers | Out-Null
-        }
-        Install-Module -Name PSWindowsUpdate -Force -Scope AllUsers -Confirm:$false
-    }
-    # Normally already loaded quietly at start-up; this covers a fresh install above
-    Import-Module PSWindowsUpdate
+    # Everything here goes through Windows Update's own interface (Microsoft.Update.Session),
+    # which every Windows has: looking for updates, downloading and installing them. Up to
+    # 2026.12.12.1 the PSWindowsUpdate module did the installing; it is no longer needed, and
+    # nothing is fetched from the PowerShell Gallery any more.
 
     # Windows Update is repaired first when that was asked for (-RepairWindowsUpdate, the
     # window's tick box), and without being asked when it is found not to be working: a service
@@ -2913,8 +3258,9 @@ function Invoke-WindowsUpdate {
     else {
         $updates | Format-Table -AutoSize KB, Size, Title | Out-Host
         if (Confirm-Action ('{0} update(s)' -f $updates.Count) 'Install') {
-            $result = Invoke-UpdateInstall -Count $updates.Count
+            $result = Invoke-UpdateInstall -Session $search.Session -Row $updates
             $installed = $result.Installed
+            $restart = [bool]$result.Restart
             $ownCodes = @($result.Codes | Where-Object { (Get-UpdateErrorKind $_) -eq 'Agent' })
             if ($ownCodes -and -not $UpdateRepaired) {
                 Write-Info ('Installing failed with {0}: {1}.' -f ($ownCodes -join ', '), $UpdateErrorAdvice['Agent']) Yellow
@@ -2924,13 +3270,15 @@ function Invoke-WindowsUpdate {
                     if ($search.Failed) { throw (Format-UpdateFailure -What 'Looking for updates after the repair' -Code $search.Code -Message $search.Message) }
                     if ($search.Updates) {
                         $search.Updates | Format-Table -AutoSize KB, Size, Title | Out-Host
-                        $result = Invoke-UpdateInstall -Count @($search.Updates).Count
+                        $result = Invoke-UpdateInstall -Session $search.Session -Row @($search.Updates)
                         $installed += $result.Installed
+                        $restart = $restart -or [bool]$result.Restart
                     }
-                    else { $result = [pscustomobject]@{ Installed = 0; Failed = 0; Codes = @() } }
+                    else { $result = [pscustomobject]@{ Installed = 0; Failed = 0; Codes = @(); Restart = $false } }
                 }
             }
             $notes += '{0} update(s) installed' -f $installed
+            if ($restart) { $notes += 'a restart finishes them' }
             if ($result.Failed -gt 0) {
                 $failedNote = '{0} failed' -f $result.Failed
                 if ($result.Codes) { $failedNote += ' ({0})' -f ($result.Codes -join ', ') }
@@ -3181,7 +3529,7 @@ function Write-Summary {
     Write-Host '  Disk usage' -ForegroundColor White
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     foreach ($after in $DiskAfter) {
-        $before = $DiskBefore | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1
+        $before = $DiskBefore | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1 -Wait
         $gain = if ($before) { $after.FreeGB - $before.FreeGB } else { 0 }
         Send-UiEvent disk @($after.Drive, ([double]$gain).ToString('0.0', $invariant), ([double]$after.FreeGB).ToString('0.0', $invariant), ([double]$after.SizeGB).ToString('0.0', $invariant))
         Send-UiEvent color @('Green')
@@ -3229,6 +3577,7 @@ $ReportScanTotal = 300         # and of all volumes together
 $ReportEventSeconds = 90       # most time spent reading event logs
 $ReportEventsPerFile = 3000    # newest events read from one log or archive
 $ReportEventGroups = 400       # most kinds of event listed
+$ReportRunFile = 'run.pid'     # in a run's log folder: the processes that made its report (see Test-OwnEvent)
 $ReportRunOnceName = 'WinMaintReport'
 
 # --- Event descriptions from an AI provider (see Invoke-AiLookup)
@@ -7236,7 +7585,7 @@ function ConvertFrom-RunTranscript {
             if ($trimmed.StartsWith($bottomLeft)) {
                 $title = if ($box.Count -gt 0) { [string]$box[0] } else { '' }
                 $rest = @(if ($box.Count -gt 1) { $box.GetRange(1, $box.Count - 1) })
-                $step = $StepName | Where-Object { $_.ToUpper() -eq $title } | Select-Object -First 1
+                $step = $StepName | Where-Object { $_.ToUpper() -eq $title } | Select-Object -First 1 -Wait
                 if ($step) {
                     $current = @{ Title = [string]$step; Lines = (New-Object System.Collections.Generic.List[object]) }
                     $sections.Add($current)
@@ -7357,7 +7706,7 @@ function Get-MachineFinding {
         & $add 'Note' 'Windows is waiting for a restart' ('Waiting: {0}.' -f (@($Facts.PendingRestart) -join ', ')) 'p:find.restart'
     }
     $devices = @($Facts.ProblemDevices | Where-Object { $_ -and [int]$_.Code -ne 22 })
-    foreach ($device in ($devices | Select-Object -First 6)) {
+    foreach ($device in ($devices | Select-Object -First 6 -Wait)) {
         & $add 'Warning' ('Device not working: {0}' -f $device.Name) ('Code {0}: {1}' -f $device.Code, $device.Meaning) 'p:find.device'
     }
     if ($devices.Count -gt 6) { & $add 'Warning' ('{0} more devices are not working' -f ($devices.Count - 6)) 'The Machine section lists every device with a problem.' 'p:find.device' }
@@ -7832,7 +8181,7 @@ function ConvertTo-MachineOverviewHtml {
         $items.Add($item)
     }
     if ($items.Count -gt 0) {
-        $top = @($items.ToArray() | Sort-Object @{ Expression = { [double]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First 8)
+        $top = @($items.ToArray() | Sort-Object @{ Expression = { [double]$_.Value }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First 8 -Wait)
         [void]$charts.Append((ConvertTo-ReportChartHtml $Report 'Processes' (ConvertTo-BarListHtml -Item $top -Class 'f1') -Caption 'Memory in use, the biggest first.'))
     }
 
@@ -7847,7 +8196,7 @@ function ConvertTo-MachineOverviewHtml {
     if ($perPublisher.Count -gt 0) {
         $ranked = @($perPublisher.Keys | Sort-Object @{ Expression = { [int]$perPublisher[$_] }; Descending = $true }, @{ Expression = { [string]$_ } })
         $items = New-Object System.Collections.Generic.List[object]
-        foreach ($who in ($ranked | Select-Object -First 8)) {
+        foreach ($who in ($ranked | Select-Object -First 8 -Wait)) {
             $item = @{ Name = [string]$who; Value = [double]$perPublisher[$who]; Text = ('{0:N0}' -f $perPublisher[$who]); Tip = ('{0}: {1:N0} of {2:N0} programs.' -f $who, $perPublisher[$who], $programs.Count)
                 Go = (Get-ReportPartId $Report 'Software'); GoTip = 'Click for the list of programs.'
             }
@@ -7912,7 +8261,7 @@ function ConvertTo-ReportHtml {
     $minutes = ([datetime]$Report.Ended - [datetime]$Report.Started).TotalMinutes
     $change = 0.0
     foreach ($after in @($Report.DiskAfter)) {
-        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1
+        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1 -Wait
         if ($before) { $change += [double]$after.FreeGB - [double]$before.FreeGB }
     }
     $problemText = if ($problems.Count -eq 0) { 'none found' } else { (@(
@@ -7978,7 +8327,7 @@ function ConvertTo-ReportHtml {
         if ($size -le 0) { continue }
         $share = 100.0 * $free / $size
         $tip = '{0} {1:N1} GB free of {2:N1} GB ({3:N1}%).' -f $after.Drive, $free, $size, $share
-        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1
+        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1 -Wait
         if ($before) { $tip += ' Before the run: {0:N1} GB free.' -f [double]$before.FreeGB }
         @{ Name = [string]$after.Drive; Value = (100.0 - $share); Text = ('{0:N1} GB free' -f $free); Tip = $tip
             Tone = $(if ($share -lt 5) { 'full' } elseif ($share -lt 10) { 'low' } else { '' })
@@ -8002,7 +8351,7 @@ function ConvertTo-ReportHtml {
     }
 
     $rows = foreach ($after in @($Report.DiskAfter)) {
-        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1
+        $before = @($Report.DiskBefore) | Where-Object { $_.Drive -eq $after.Drive } | Select-Object -First 1 -Wait
         $gain = if ($before) { [double]$after.FreeGB - [double]$before.FreeGB } else { 0 }
         [ordered]@{
             Drive = $after.Drive; Size = '{0:N1} GB' -f $after.SizeGB
@@ -8114,7 +8463,7 @@ function ConvertTo-ReportHtml {
             [void]$h.Append(('<div class="pie"><div class="ring">{0}</div><div class="leg">' -f (ConvertTo-PieSvg -Slice $slices -Top 'Used' -Bottom (Format-Size $used))))
             $sorted = @($folders | Sort-Object { [double]$_.Bytes } -Descending)
             $legend = New-Object System.Collections.Generic.List[object]
-            foreach ($folder in ($sorted | Select-Object -First 14)) {
+            foreach ($folder in ($sorted | Select-Object -First 14 -Wait)) {
                 $class = if ($classOfName.ContainsKey([string]$folder.Name)) { $classOfName[[string]$folder.Name] } else { 'so' }
                 $text = [string]$folder.Name
                 if ($folder.Partial) { $text += ' (at least)' }
@@ -8131,7 +8480,7 @@ function ConvertTo-ReportHtml {
                         _html_Name = ('<svg class="sw" viewBox="0 0 10 10" aria-hidden="true"><rect class="so" width="10" height="10" rx="2"/></svg>{0} smaller folders' -f ($sorted.Count - 14))
                     })
             }
-            $rest = $slices | Where-Object { $_.Class -eq 'sn' } | Select-Object -First 1
+            $rest = $slices | Where-Object { $_.Class -eq 'sn' } | Select-Object -First 1 -Wait
             if ($rest) {
                 $legend.Add([ordered]@{ Name = 'Not measured'; Size = (Format-Size $rest.Value); Share = ('{0:N1}%' -f (100 * $rest.Share)); Files = ''
                         _html_Name = '<svg class="sw" viewBox="0 0 10 10" aria-hidden="true"><rect class="sn" width="10" height="10" rx="2"/></svg><span title="Used space the folders do not account for: restore points and shadow copies, the file system&#39;s own tables, and folders that could not be read.">Not measured</span>'
@@ -8139,7 +8488,7 @@ function ConvertTo-ReportHtml {
             }
             [void]$h.Append((ConvertTo-ReportTableHtml $Report 'Folders' $legend.ToArray() -Plain -Id ('tb-Folders-' + $tag)))
             [void]$h.Append('</div></div>')
-            $deep = @($volume.Subfolders | Where-Object { $_ } | Sort-Object { [double]$_.Bytes } -Descending | Select-Object -First 15)
+            $deep = @($volume.Subfolders | Where-Object { $_ } | Sort-Object { [double]$_.Bytes } -Descending | Select-Object -First 15 -Wait)
             if ($deep.Count -gt 0) {
                 $most = [Math]::Max(1.0, [double]$deep[0].Bytes)
                 $rows = foreach ($folder in $deep) {
@@ -8215,7 +8564,7 @@ function ConvertTo-ReportHtml {
     [void]$h.Append("</section>`n")
 
     # --- Event history
-    [void]$h.Append(('<section class="card k-hist" id="history"><h2>{0}Event history</h2><p class="lead">The critical, error and warning events of this machine: from the live event logs, from the archives Win-Maint keeps (each run saves the logs before it clears them) and from archives Windows made itself. The same event is listed once, with how often it happened.</p>' -f (Get-ReportGlyph 'hist')))
+    [void]$h.Append(('<section class="card k-hist" id="history"><h2>{0}Event history</h2><p class="lead">{1}</p>' -f (Get-ReportGlyph 'hist'), (& $e (Get-EventHistoryLead $Report.Events))))
     $events = $Report.Events
     if (-not $events) { [void]$h.Append(('<p class="none">{0}</p>' -f (& $e $(if ($Report.EventsNote) { $Report.EventsNote } else { 'Not collected in this run.' })))) }
     else {
@@ -8274,7 +8623,7 @@ function ConvertTo-ReportHtml {
                     Go = $toList; Act = ('evq:{0}:"{1}"' -f $what, $name); GoTip = ('Click for the events of this {0}.' -f $what)
                 }
             }
-            return @($all | Sort-Object @{ Expression = { [double]$_.Sum }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First $most)
+            return @($all | Sort-Object @{ Expression = { [double]$_.Sum }; Descending = $true }, @{ Expression = { [string]$_.Name } } | Select-Object -First $most -Wait)
         }
         $items = @(& $stacked $perSource 8 'source')
         if ($items.Count -gt 0) {
@@ -8315,7 +8664,7 @@ function ConvertTo-ReportHtml {
             foreach ($group in $ordered) {
                 $guide = Get-EventGuide $Report.Guides $group.Provider $group.Id
                 $message = [string]$group.Message
-                $firstLine = ($message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+                $firstLine = ($message -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1 -Wait)
                 $ai = $aiItems[(Get-AiGroupKey $group)]
                 $what = if ($guide) { $guide.Title } elseif ($ai) { [string]$ai.Answer.Title } else { [string]$firstLine }
                 if ($what.Length -gt 130) { $what = $what.Substring(0, 127) + '...' }
@@ -8395,7 +8744,12 @@ function Get-ReportItem {
     # the report's "What could not be read" list, or with -Quiet only to the verbose output
     # (for things many machines simply do not have).
     param([string]$What, [scriptblock]$Query, [switch]$Quiet)
-    try { return (& $Query) }
+    try {
+        # What many machines do not have is asked quietly: a command's error that ends it
+        # leaves a warning in PowerShell's own event log, also when it is caught here
+        if ($Quiet) { $ErrorActionPreference = 'SilentlyContinue' }
+        return (& $Query)
+    }
     catch {
         $text = '{0}: {1}' -f $What, (([string]$_.Exception.Message) -replace '\s+', ' ').Trim()
         if ($Quiet) { Write-Verbose $text } else { $ReportNotes.Add($text) }
@@ -8404,12 +8758,13 @@ function Get-ReportItem {
 }
 
 function Get-RegistryValue {
-    # A registry value, or nothing when the key or the value is not there
+    # A registry value, or nothing when the key or the value is not there. The key is asked
+    # for quietly: a key that is not there is nothing unusual, and an error that ends the
+    # command would leave a warning in PowerShell's own event log, also when it is caught.
     param([string]$Path, [string]$Name)
-    try {
-        $key = Get-Item -LiteralPath $Path -ErrorAction Stop
-        return $key.GetValue($Name, $null)
-    }
+    $key = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if (-not $key) { return $null }
+    try { return $key.GetValue($Name, $null) }
     catch { return $null }
 }
 
@@ -8508,10 +8863,10 @@ function Add-InventoryMachine {
     $facts = $Inventory.Facts
     $cs = Get-ReportItem 'Computer system' { Get-CimInstance Win32_ComputerSystem }
     $os = Get-ReportItem 'Operating system' { Get-CimInstance Win32_OperatingSystem }
-    $bios = Get-ReportItem 'Firmware' { Get-CimInstance Win32_BIOS | Select-Object -First 1 }
-    $board = Get-ReportItem 'Mainboard' { Get-CimInstance Win32_BaseBoard | Select-Object -First 1 } -Quiet
-    $product = Get-ReportItem 'System product' { Get-CimInstance Win32_ComputerSystemProduct | Select-Object -First 1 } -Quiet
-    $enclosure = Get-ReportItem 'Case' { Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1 } -Quiet
+    $bios = Get-ReportItem 'Firmware' { Get-CimInstance Win32_BIOS | Select-Object -First 1 -Wait }
+    $board = Get-ReportItem 'Mainboard' { Get-CimInstance Win32_BaseBoard | Select-Object -First 1 -Wait } -Quiet
+    $product = Get-ReportItem 'System product' { Get-CimInstance Win32_ComputerSystemProduct | Select-Object -First 1 -Wait } -Quiet
+    $enclosure = Get-ReportItem 'Case' { Get-CimInstance Win32_SystemEnclosure | Select-Object -First 1 -Wait } -Quiet
 
     $system = [ordered]@{}
     $virtual = ''
@@ -8556,7 +8911,7 @@ function Add-InventoryMachine {
             28 = 'Blade'; 29 = 'Blade enclosure'; 30 = 'Tablet'; 31 = 'Convertible'; 32 = 'Detachable'; 33 = 'IoT gateway'
             34 = 'Embedded PC'; 35 = 'Mini PC'; 36 = 'Stick PC'
         }
-        $type = @($enclosure.ChassisTypes | Where-Object { $_ }) | Select-Object -First 1
+        $type = @($enclosure.ChassisTypes | Where-Object { $_ }) | Select-Object -First 1 -Wait
         if ($type) {
             $system.Chassis = if ($kinds.ContainsKey([int]$type)) { $kinds[[int]$type] } else { 'Type {0}' -f $type }
             $facts.Portable = ([int]$type -in 8, 9, 10, 11, 14, 30, 31, 32) -and -not $virtual
@@ -8574,7 +8929,7 @@ function Add-InventoryMachine {
         $facts.SecureBoot = ([int]$secure -eq 1)
         $system.SecureBoot = Format-Flag $facts.SecureBoot 'On' 'Off'
     }
-    $tpm = Get-ReportItem 'TPM' { Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftTpm' -ClassName Win32_Tpm | Select-Object -First 1 } -Quiet
+    $tpm = Get-ReportItem 'TPM' { Get-CimInstance -Namespace 'root\cimv2\Security\MicrosoftTpm' -ClassName Win32_Tpm | Select-Object -First 1 -Wait } -Quiet
     if ($tpm) {
         $version = (([string]$tpm.SpecVersion) -split ',')[0].Trim()
         $ready = ($tpm.IsEnabled_InitialValue -and $tpm.IsActivated_InitialValue)
@@ -8721,7 +9076,7 @@ function Add-InventorySystem {
     }
     $windows.TimeZone = [string][TimeZoneInfo]::Local.DisplayName
 
-    $source = [string](Get-NativeText (Join-Path $env:windir 'System32\w32tm.exe') @('/query', '/source') | Where-Object { $_.Trim() } | Select-Object -First 1)
+    $source = [string](Get-NativeText (Join-Path $env:windir 'System32\w32tm.exe') @('/query', '/source') | Where-Object { $_.Trim() } | Select-Object -First 1 -Wait)
     if (-not $source) {
         $type = Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' 'Type'
         $server = Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters' 'NtpServer'
@@ -8735,7 +9090,7 @@ function Add-InventorySystem {
 
     $license = Get-ReportItem 'Activation' {
         Get-CimInstance SoftwareLicensingProduct -Filter "ApplicationID='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" |
-            Sort-Object { if ($_.LicenseStatus -eq 1) { 0 } else { 1 } } | Select-Object -First 1
+            Sort-Object { if ($_.LicenseStatus -eq 1) { 0 } else { 1 } } | Select-Object -First 1 -Wait
     } -Quiet
     if ($license) {
         $states = @('Not activated', 'Activated', 'Grace period (not activated yet)', 'Grace period (the hardware changed)',
@@ -8772,23 +9127,23 @@ function Add-InventorySystem {
     $Inventory.Fields.Windows = $windows
 
     $power = [ordered]@{}
-    $plan = Get-ReportItem 'Power plan' { Get-CimInstance -Namespace 'root\cimv2\power' -ClassName Win32_PowerPlan -Filter 'IsActive=TRUE' | Select-Object -First 1 } -Quiet
+    $plan = Get-ReportItem 'Power plan' { Get-CimInstance -Namespace 'root\cimv2\power' -ClassName Win32_PowerPlan -Filter 'IsActive=TRUE' | Select-Object -First 1 -Wait } -Quiet
     if ($plan) { $power.Plan = [string]$plan.ElementName }
     $hibernate = Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Power' 'HibernateEnabled'
     if ($null -ne $hibernate) { $power.Hibernate = Format-Flag ([int]$hibernate -eq 1) 'On' 'Off' }
     $fast = Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled'
     if ($null -ne $fast) { $power.FastStartup = Format-Flag ([int]$fast -eq 1 -and ($null -eq $hibernate -or [int]$hibernate -eq 1)) 'On' 'Off' }
-    $battery = Get-ReportItem 'Battery' { Get-CimInstance Win32_Battery | Select-Object -First 1 } -Quiet
+    $battery = Get-ReportItem 'Battery' { Get-CimInstance Win32_Battery | Select-Object -First 1 -Wait } -Quiet
     if ($battery) {
         $onMains = ([int]$battery.BatteryStatus -in 2, 6, 7, 8, 9, 11)
         $power.Battery = '{0}%, {1}' -f $battery.EstimatedChargeRemaining, $(if ($onMains) { 'on mains power' } else { 'on battery' })
-        $full = Get-ReportItem 'Battery capacity' { Get-WmiRow 'root\wmi' 'SELECT FullChargedCapacity FROM BatteryFullChargedCapacity' | Select-Object -First 1 } -Quiet
-        $design = Get-ReportItem 'Battery design capacity' { Get-WmiRow 'root\wmi' 'SELECT DesignedCapacity FROM BatteryStaticData' | Select-Object -First 1 } -Quiet
+        $full = Get-ReportItem 'Battery capacity' { Get-WmiRow 'root\wmi' 'SELECT FullChargedCapacity FROM BatteryFullChargedCapacity' | Select-Object -First 1 -Wait } -Quiet
+        $design = Get-ReportItem 'Battery design capacity' { Get-WmiRow 'root\wmi' 'SELECT DesignedCapacity FROM BatteryStaticData' | Select-Object -First 1 -Wait } -Quiet
         if ($full -and $design -and [double]$design.DesignedCapacity -gt 0) {
             $facts.BatteryHealth = [Math]::Min(100, [Math]::Round(100 * [double]$full.FullChargedCapacity / [double]$design.DesignedCapacity))
             $power.BatteryHealth = '{0:N0}%' -f $facts.BatteryHealth
         }
-        $cycles = Get-ReportItem 'Battery charge cycles' { Get-WmiRow 'root\wmi' 'SELECT CycleCount FROM BatteryCycleCount' | Select-Object -First 1 } -Quiet
+        $cycles = Get-ReportItem 'Battery charge cycles' { Get-WmiRow 'root\wmi' 'SELECT CycleCount FROM BatteryCycleCount' | Select-Object -First 1 -Wait } -Quiet
         if ($cycles -and [int]$cycles.CycleCount -gt 0) { $power.BatteryCycles = '{0:N0}' -f $cycles.CycleCount }
     }
     else { $power.Battery = 'None' }
@@ -8812,11 +9167,11 @@ function Add-InventorySystem {
         $performance.Threads = '{0:N0}' -f $threads
         $performance.Handles = '{0:N0}' -f $handles
     }
-    $stability = Get-ReportItem 'Stability index' { Get-CimInstance Win32_ReliabilityStabilityMetrics -OperationTimeoutSec 20 | Sort-Object TimeGenerated -Descending | Select-Object -First 1 } -Quiet
+    $stability = Get-ReportItem 'Stability index' { Get-CimInstance Win32_ReliabilityStabilityMetrics -OperationTimeoutSec 20 | Sort-Object TimeGenerated -Descending | Select-Object -First 1 -Wait } -Quiet
     if ($stability -and $null -ne $stability.SystemStabilityIndex) { $performance.Stability = '{0:N1} of 10' -f $stability.SystemStabilityIndex }
     $Inventory.Fields.Performance = $performance
 
-    $rows = foreach ($process in ($processes | Sort-Object WorkingSet64 -Descending | Select-Object -First 15)) {
+    $rows = foreach ($process in ($processes | Sort-Object WorkingSet64 -Descending | Select-Object -First 15 -Wait)) {
         $started = ''
         $company = ''
         $cpu = ''
@@ -9141,7 +9496,7 @@ function Add-InventorySecurity {
         $facts.Smb1 = $smb1
     }
 
-    $guard = Get-ReportItem 'Virtualization-based security' { Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard | Select-Object -First 1 } -Quiet
+    $guard = Get-ReportItem 'Virtualization-based security' { Get-CimInstance -Namespace 'root\Microsoft\Windows\DeviceGuard' -ClassName Win32_DeviceGuard | Select-Object -First 1 -Wait } -Quiet
     if ($guard) {
         $state = @('Off', 'Switched on, not running', 'Running')[[Math]::Max(0, [Math]::Min(2, [int]$guard.VirtualizationBasedSecurityStatus))]
         $names = @{ 1 = 'Credential Guard'; 2 = 'memory integrity'; 3 = 'System Guard'; 4 = 'firmware protection'; 5 = 'kernel stack protection' }
@@ -9244,7 +9599,7 @@ function Add-InventoryUpdate {
     }
     $list = @($list | Sort-Object When -Descending)
     $updates.Hotfixes = '{0:N0}' -f $list.Count
-    $Inventory.Tables.Hotfixes = @($list | Select-Object -First 40 | ForEach-Object { [ordered]@{ Id = $_.Id; Kind = $_.Kind; Installed = (Format-ReportDate $_.When -DateOnly); By = $_.By } })
+    $Inventory.Tables.Hotfixes = @($list | Select-Object -First 40 -Wait | ForEach-Object { [ordered]@{ Id = $_.Id; Kind = $_.Kind; Installed = (Format-ReportDate $_.When -DateOnly); By = $_.By } })
 
     $history = @(Get-UpdateHistory -Count 40 | Where-Object { $_ })
     $results = @{ 0 = 'Not started'; 1 = 'In progress'; 2 = 'Succeeded'; 3 = 'Succeeded with errors'; 4 = 'Failed'; 5 = 'Stopped part-way' }
@@ -9311,7 +9666,7 @@ function Add-InventoryService {
         Stopped     = '{0:N0}' -f ($services.Count - $running)
         AutoStopped = '{0:N0}' -f $waiting
     }
-    if ($bad.Count -gt 8) { $bad = @($bad | Select-Object -First 8) + ('{0} more' -f ($bad.Count - 8)) }
+    if ($bad.Count -gt 8) { $bad = @($bad | Select-Object -First 8 -Wait) + ('{0} more' -f ($bad.Count - 8)) }
     $Inventory.Facts.StoppedServices = $bad
 
     # Services whose program is not Microsoft's
@@ -9353,7 +9708,7 @@ function Add-InventoryService {
 
     $rows = @()
     if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
-        $tasks = @(Get-ReportItem 'Scheduled tasks' { Get-ScheduledTask } -Quiet | Where-Object { $_ -and $_.TaskPath -notlike '\Microsoft\*' } | Sort-Object TaskPath, TaskName | Select-Object -First 60)
+        $tasks = @(Get-ReportItem 'Scheduled tasks' { Get-ScheduledTask } -Quiet | Where-Object { $_ -and $_.TaskPath -notlike '\Microsoft\*' } | Sort-Object TaskPath, TaskName | Select-Object -First 60 -Wait)
         $rows = foreach ($task in $tasks) {
             $info = Get-ReportItem ('Task {0}' -f $task.TaskName) { $task | Get-ScheduledTaskInfo } -Quiet
             $ran = ($info -and $info.LastRunTime -and ([datetime]$info.LastRunTime).Year -gt 1999)
@@ -9460,7 +9815,7 @@ function Add-InventorySoftware {
         }
         $drivers.Add($row)
     }
-    $Inventory.Tables.Drivers = @($drivers | Sort-Object { [string]$_['Provider'] }, { [string]$_['Device'] } | Select-Object -First 80)
+    $Inventory.Tables.Drivers = @($drivers | Sort-Object { [string]$_['Provider'] }, { [string]$_['Device'] } | Select-Object -First 80 -Wait)
 }
 
 function Get-ReportInventory {
@@ -9790,7 +10145,7 @@ function Get-ReportDiskUse {
             $folders.Add($item)
         }
         $entry.Folders = $folders.ToArray()
-        $entry.Subfolders = @($scan.Second | Where-Object { $_.Bytes -gt 0 } | Sort-Object Bytes -Descending | Select-Object -First 15 | ForEach-Object {
+        $entry.Subfolders = @($scan.Second | Where-Object { $_.Bytes -gt 0 } | Sort-Object Bytes -Descending | Select-Object -First 15 -Wait | ForEach-Object {
                 [pscustomobject]@{ Path = ($drive + '\' + $_.Path); Bytes = [double]$_.Bytes; Files = [double]$_.Files }
             })
         if ($drive -eq [string]$env:SystemDrive) {
@@ -9818,20 +10173,113 @@ function ConvertTo-OptionSafeText {
     return [regex]::Replace($Text, '(?i)(-(?:IsoShareUrl|UpdateSource|AiEndpoint|AiWorkspace))(?:\s+|:)(?:"[^"]*"|''[^'']*''|[^\s-]\S*)', '$1 (not shown)')
 }
 
+function Get-EventHistoryPlan {
+    # Which of the archives Win-Maint keeps the report reads, and from when on an event
+    # counts. -Archive: one entry for each run whose folder holds archived event logs (Name,
+    # the folder's name, which is the run's date and time; Time, when that run exported its
+    # first log). -Current: the name of this run's folder. The report of a run lists what the
+    # logs held when that run cleared them, so the next report goes on from there: Since is
+    # the time of the newest clearing before this run, and of the archives only this run's
+    # own is read; Left is how many earlier ones are not. With -All every archive is read and
+    # every event counts. Pure.
+    param([object[]]$Archive = @(), [string]$Current = '', [switch]$All)
+    $plan = @{ Read = @(); Since = $null; SinceRun = ''; Left = 0 }
+    $sorted = @($Archive | Where-Object { $_ -and $_.Name } | Sort-Object { [string]$_.Name } -Descending)
+    if ($All) {
+        $plan.Read = @($sorted | ForEach-Object { [string]$_.Name })
+        return $plan
+    }
+    $plan.Read = @($sorted | Where-Object { [string]$_.Name -eq $Current } | ForEach-Object { [string]$_.Name })
+    $earlier = @($sorted | Where-Object { [string]$_.Name -ne $Current })
+    $plan.Left = $earlier.Count
+    $newest = $null
+    foreach ($one in $earlier) {
+        if ($one.Time -and ($null -eq $newest -or [datetime]$one.Time -gt [datetime]$newest.Time)) { $newest = $one }
+    }
+    if ($newest) {
+        $plan.Since = [datetime]$newest.Time
+        $plan.SinceRun = [string]$newest.Name
+    }
+    return $plan
+}
+
+function Test-OwnEvent {
+    # Whether an event is one that Windows wrote about Win-Maint itself and not about the
+    # machine. PowerShell keeps a record of this script's text (ID 4104, as a warning, for
+    # any script that uses what it finds worth noting) and of commands that ended with an
+    # error (4100); they name the script. WMI notes every question it has no answer for
+    # (5858), with the process that asked: the questions of a run about what a machine may
+    # not have. -Value: the event's data fields as texts; -Script: the file name of this
+    # script; -ProcessId: the processes of this run and of the runs before it whose events
+    # are still in the logs. Pure.
+    param([string]$Provider, [int]$Id, [string[]]$Value = @(), [string]$Script = '', [int[]]$ProcessId = @())
+    if ($Provider -eq 'Microsoft-Windows-PowerShell' -and $Script) {
+        # 4104: [4] is the path of the script the text is from. 4100: [0] is the context,
+        # with the command line of the host
+        if ($Id -eq 4104 -and $Value.Count -gt 4) { return ([string]$Value[4]).EndsWith($Script, [StringComparison]::OrdinalIgnoreCase) }
+        if ($Id -eq 4100 -and $Value.Count -gt 0) { return (([string]$Value[0]).IndexOf($Script, [StringComparison]::OrdinalIgnoreCase) -ge 0) }
+        return $false
+    }
+    # 5858: [3] is the process that asked
+    if ($Provider -eq 'Microsoft-Windows-WMI-Activity' -and $Id -eq 5858 -and $Value.Count -gt 3) {
+        foreach ($one in $ProcessId) { if ($one -gt 0 -and [string]$Value[3] -eq [string]$one) { return $true } }
+    }
+    return $false
+}
+
 function Get-ReportEventHistory {
     # The critical, error and warning events of this machine, grouped by kind (source, ID and
     # level) with how often, when first and last, and the newest message. Read from:
     #   1. the live event logs,
-    #   2. the archives Win-Maint keeps (<WorkFolder>\Logs\<run>\EventLogs: the Cleanup step
-    #      exports every log there before it clears it), newest run first,
+    #   2. the archive of this run (<WorkFolder>\Logs\<run>\EventLogs: the Cleanup step
+    #      exports every log there before it clears it); with -ReportAllEvents the archives
+    #      of every earlier run too, newest run first,
     #   3. the archives Windows makes itself when a log is set to archive when full.
+    # Only events since the logs were last cleared by an earlier run count (see
+    # Get-EventHistoryPlan): the report of that run lists what they held before, and a log
+    # that Windows does not let anyone clear would otherwise show its old events for ever.
     # An event that is in two places is counted once. From the Security log only failed
-    # sign-ins and account lockouts are read. It stops at $ReportEventSeconds; what was not
-    # read by then is said in Notes.
+    # sign-ins and account lockouts are read. What Windows wrote about Win-Maint itself is
+    # left out (see Test-OwnEvent). It stops at $ReportEventSeconds; what was not read by
+    # then is said in Notes.
     $deadline = (Get-Date).AddSeconds($ReportEventSeconds)
     $invariant = [Globalization.CultureInfo]::InvariantCulture
-    $serious = '*[System[(Level=1 or Level=2 or Level=3)]]'
-    $signIns = '*[System[(EventID=4625 or EventID=4740)]]'
+    $me = [string](Split-Path $PSCommandPath -Leaf)
+    # The archives Win-Maint keeps, and from which of them and from when on events are read
+    $kept = New-Object System.Collections.Generic.List[object]
+    foreach ($run in @(Get-ChildItem -LiteralPath (Join-Path $WorkFolder 'Logs') -Directory -ErrorAction SilentlyContinue)) {
+        $folder = Join-Path $run.FullName 'EventLogs'
+        if (-not (Test-Path -LiteralPath $folder)) { continue }
+        $files = @(Get-ChildItem -LiteralPath $folder -Filter '*.evtx' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+        if ($files.Count -eq 0) { continue }
+        $first = ($files | Sort-Object LastWriteTime | Select-Object -First 1 -Wait).LastWriteTime
+        $entry = [pscustomobject]@{ Name = [string]$run.Name; Time = $first; Files = $files }
+        $kept.Add($entry)
+    }
+    $plan = Get-EventHistoryPlan -Archive $kept.ToArray() -Current (Split-Path $RunLogFolder -Leaf) -All:$ReportAllEvents
+    $since = $plan.Since
+    # The processes of Win-Maint whose own events may be in the logs: this one, and those of
+    # the runs since the last clearing, each of which left its number in its log folder
+    $mine = New-Object 'System.Collections.Generic.List[int]'
+    $mine.Add($PID)
+    # Added to the file: two runs in the same minute share a log folder
+    try { [IO.File]::AppendAllText((Join-Path $RunLogFolder $ReportRunFile), ([string]$PID + [Environment]::NewLine)) }
+    catch { Write-Verbose ('The number of this process was not noted: {0}' -f $_.Exception.Message) }
+    foreach ($run in @(Get-ChildItem -LiteralPath (Join-Path $WorkFolder 'Logs') -Directory -ErrorAction SilentlyContinue)) {
+        if ($plan.SinceRun -and [string]$run.Name -lt $plan.SinceRun) { continue }
+        $noted = Join-Path $run.FullName $ReportRunFile
+        if (-not [IO.File]::Exists($noted)) { continue }
+        try {
+            foreach ($line in ([IO.File]::ReadAllText($noted) -split '\r?\n')) {
+                $number = 0
+                if ([int]::TryParse($line.Trim(), [ref]$number) -and $number -gt 0 -and -not $mine.Contains($number)) { $mine.Add($number) }
+            }
+        }
+        catch { Write-Verbose ('A run''s process number was not read: {0}' -f $_.Exception.Message) }
+    }
+    $newer = if ($since) { " and TimeCreated[@SystemTime>='{0}']" -f ([datetime]$since).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant) } else { '' }
+    $serious = '*[System[(Level=1 or Level=2 or Level=3){0}]]' -f $newer
+    $signIns = '*[System[(EventID=4625 or EventID=4740){0}]]' -f $newer
     $groups = @{}
     $seen = New-Object 'System.Collections.Generic.HashSet[string]'
     $days = @{}
@@ -9839,7 +10287,7 @@ function Get-ReportEventHistory {
     $levelNames = @{ 1 = 'Critical'; 2 = 'Error'; 3 = 'Warning' }
     $notes = New-Object System.Collections.Generic.List[string]
     $sources = New-Object System.Collections.Generic.List[object]
-    $state = @{ First = $null; Last = $null; Files = 0; TimedOut = $false; Unreadable = 0; Cut = 0 }
+    $state = @{ First = $null; Last = $null; Files = 0; TimedOut = $false; Unreadable = 0; Cut = 0; Own = 0 }
 
     # Reads one live log (by name) or one archive file into the groups; returns what it added
     $read = {
@@ -9866,6 +10314,10 @@ function Get-ReportEventHistory {
                     $level = if ($IsSecurity) { 3 } else { [int]$record.Level }
                     if ($level -lt 1 -or $level -gt 3) { continue }
                     $provider = [string]$record.ProviderName
+                    if ($provider -eq 'Microsoft-Windows-PowerShell' -or $provider -eq 'Microsoft-Windows-WMI-Activity') {
+                        $values = @($record.Properties | ForEach-Object { [string]$_.Value })
+                        if (Test-OwnEvent -Provider $provider -Id ([int]$record.Id) -Value $values -Script $me -ProcessId $mine.ToArray()) { $state.Own++; continue }
+                    }
                     $key = '{0}|{1}|{2}' -f $provider, $record.Id, $level
                     $group = $groups[$key]
                     if ($null -eq $group) {
@@ -9942,24 +10394,24 @@ function Get-ReportEventHistory {
     }
     & $total 'Live event logs' $parts.ToArray()
 
-    # 2. Win-Maint's own archives, newest run first
-    $runs = @(Get-ChildItem -LiteralPath (Join-Path $WorkFolder 'Logs') -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
+    # 2. Win-Maint's own archives: this run's, or with -ReportAllEvents all of them, newest
+    # run first
     $skipped = 0
-    foreach ($run in $runs) {
-        $files = @(Get-ChildItem -LiteralPath (Join-Path $run.FullName 'EventLogs') -Filter '*.evtx' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-        if ($files.Count -eq 0) { continue }
+    foreach ($run in @($kept.ToArray() | Where-Object { $_.Name -in $plan.Read } | Sort-Object Name -Descending)) {
         if ($state.TimedOut) { $skipped++; continue }
         Set-UiProgress -Activity 'Reading the event history' -Status ('Archive of the run {0}' -f $run.Name)
         $parts = New-Object System.Collections.Generic.List[object]
-        foreach ($file in $files) {
+        foreach ($file in $run.Files) {
             if ($state.TimedOut) { break }
             $parts.Add((& $read ([string]$file.FullName) $true ($file.BaseName -eq 'Security')))
         }
         & $total ('Win-Maint archive {0}' -f $run.Name) $parts.ToArray()
     }
 
-    # 3. Archives Windows made itself
-    $archives = @(Get-ChildItem -LiteralPath (Join-Path $env:windir 'System32\winevt\Logs') -Filter 'Archive-*.evtx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    # 3. Archives Windows made itself; one that was finished before the last clearing holds
+    # nothing that counts
+    $archives = @(Get-ChildItem -LiteralPath (Join-Path $env:windir 'System32\winevt\Logs') -Filter 'Archive-*.evtx' -File -ErrorAction SilentlyContinue |
+            Where-Object { -not $since -or $_.LastWriteTime -ge $since } | Sort-Object LastWriteTime -Descending)
     if ($archives.Count -gt 0) {
         if ($state.TimedOut) { $skipped += $archives.Count }
         else {
@@ -9973,6 +10425,13 @@ function Get-ReportEventHistory {
         }
     }
 
+    if ($since) {
+        $notes.Add(('Listed are the events since {0}: Win-Maint cleared the event logs then, and the report of that run lists what they held before. {1} earlier archive(s) are kept under {2}; -ReportAllEvents lists their events here too.' -f (Format-ReportDate $since), $plan.Left, (Join-Path $WorkFolder 'Logs')))
+    }
+    elseif ($ReportAllEvents -and $kept.Count -gt 0) { $notes.Add('Every archive Win-Maint keeps was read (-ReportAllEvents), so events from before the event logs were last cleared are listed too.') }
+    if ($state.Own -gt 0) {
+        $notes.Add(('{0:N0} event(s) that Windows wrote about Win-Maint itself are left out: the record PowerShell keeps of this script''s text and commands, and what its runs asked WMI that the machine has no answer for.' -f $state.Own))
+    }
     $notes.Add('From the Security log only failed sign-ins (4625) and account lockouts (4740) are read; they are counted as warnings.')
     if ($state.TimedOut) {
         $notes.Add(('Reading stopped after {0} seconds{1}; older events may be missing.' -f $ReportEventSeconds, $(if ($skipped -gt 0) { ', with {0} older archive(s) not read' -f $skipped } else { '' })))
@@ -9982,10 +10441,11 @@ function Get-ReportEventHistory {
 
     # Most serious first, then newest first
     $all = @($groups.Values | Sort-Object @{ Expression = { $_.Level } }, @{ Expression = { $_.Last }; Descending = $true })
-    $kept = @($all | Select-Object -First $ReportEventGroups | ForEach-Object { [pscustomobject]$_ })
+    $listed = @($all | Select-Object -First $ReportEventGroups -Wait | ForEach-Object { [pscustomobject]$_ })
     return @{
-        Groups = $kept; Counts = $counts; Days = $days; More = ($all.Count - $kept.Count); FilesRead = $state.Files
+        Groups = $listed; Counts = $counts; Days = $days; More = ($all.Count - $listed.Count); FilesRead = $state.Files
         First = $state.First; Last = $state.Last; Sources = $sources.ToArray(); Notes = $notes.ToArray()
+        Since = $since; SinceRun = $plan.SinceRun; Left = $plan.Left; All = [bool]$ReportAllEvents
     }
 }
 
@@ -10835,7 +11295,7 @@ function Invoke-AiKeySetup {
         $space = $typed
     }
     if ($test.Ok -and @($test.Models).Count -gt 0 -and $test.Models -notcontains $choice.Model) {
-        Write-Host ('  The model {0} is not in its list. Some of what it lists: {1}' -f $choice.Model, (@($test.Models | Select-Object -First 12) -join ', ')) -ForegroundColor Yellow
+        Write-Host ('  The model {0} is not in its list. Some of what it lists: {1}' -f $choice.Model, (@($test.Models | Select-Object -First 12 -Wait) -join ', ')) -ForegroundColor Yellow
     }
     if (-not $test.Ok -and (Read-Host 'Store it all the same? (y/N)') -notmatch '^[Yy]') { Write-Host 'Nothing is stored.'; return }
     $settings.Provider = $name
@@ -10868,9 +11328,23 @@ function Invoke-AiKeyRemoval {
     $settings.Secrets.Remove($definition.Name)
     # The workspace ID was that key's
     $settings.Workspaces.Remove($definition.Name)
-    if ($settings.Provider -eq $definition.Name) { $settings.Provider = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1) }
+    if ($settings.Provider -eq $definition.Name) { $settings.Provider = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1 -Wait) }
     Save-AiSetting $settings
     Write-Host ('The stored key for {0} is deleted.' -f $definition.Label) -ForegroundColor Green
+}
+
+function Get-EventHistoryLead {
+    # The sentence under the heading of the report's event history: what the list covers.
+    # -History is what Get-ReportEventHistory returned. Pure.
+    param($History)
+    $same = 'The same event is listed once, with how often it happened.'
+    if ($History -and $History.Since) {
+        return ('The critical, error and warning events of this machine since {0}, when Win-Maint last cleared the event logs: from the live event logs, from what this run archived before it cleared them, and from archives Windows made itself. {1} What the logs held before is in the report of that run.' -f (Format-ReportDate $History.Since), $same)
+    }
+    if ($History -and $History.All) {
+        return ('The critical, error and warning events of this machine: from the live event logs, from every archive Win-Maint keeps (each run saves the logs before it clears them) and from archives Windows made itself. {0}' -f $same)
+    }
+    return ('The critical, error and warning events of this machine: from the live event logs, from what this run archived before it cleared them, and from archives Windows made itself. {0}' -f $same)
 }
 
 function Get-ReportOptionText {
@@ -11107,7 +11581,7 @@ function Get-ReportViewer {
     # The SID of the person whose desktop this session shows: the owner of its Explorer, who
     # need not be the administrator this script runs as
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    $shell = Get-CimInstance Win32_Process -Filter ("Name='explorer.exe' AND SessionId={0}" -f $session) | Select-Object -First 1
+    $shell = Get-CimInstance Win32_Process -Filter ("Name='explorer.exe' AND SessionId={0}" -f $session) | Select-Object -First 1 -Wait
     if (-not $shell) { return $null }
     $owner = Invoke-CimMethod -InputObject $shell -MethodName GetOwnerSid -WhatIf:$false -Confirm:$false
     return [string]$owner.Sid
@@ -12616,7 +13090,7 @@ function Add-GuiLogLine {
 function Set-GuiStep {
     # Shows a step's state in the step list: Pending, Running, OK, Warning, Failed or Skipped
     param([string]$Name, [string]$Status, [string]$Note)
-    $step = $StepDefinitions | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+    $step = $StepDefinitions | Where-Object { $_.Name -eq $Name } | Select-Object -First 1 -Wait
     if (-not $step) { return }
     $look = switch ($Status) {
         'Running' { @([char]0x25B6, 'Cyan') }
@@ -12923,7 +13397,7 @@ function Show-AiKeyDialog {
                 $settings = $AiDialog.Settings
                 $settings.Secrets.Remove($definition.Name)
                 $settings.Workspaces.Remove($definition.Name)
-                if ($settings['Provider'] -eq $definition.Name) { $settings['Provider'] = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1) }
+                if ($settings['Provider'] -eq $definition.Name) { $settings['Provider'] = [string](@($settings.Secrets.Keys | Sort-Object) | Select-Object -First 1 -Wait) }
                 Save-AiSetting $settings
                 $AiDialog.Settings = Read-AiSetting
                 Update-AiDialog
@@ -13024,7 +13498,7 @@ function Start-GuiRun {
             $arguments += ConvertTo-ArgumentText ([string]$BoundParameters[$name])
         }
     }
-    foreach ($name in 'NoMicrosoftDownload', 'Silent') {
+    foreach ($name in 'NoMicrosoftDownload', 'Silent', 'ReportAllEvents') {
         if ($BoundParameters.ContainsKey($name) -and $BoundParameters[$name]) { $arguments += '-' + $name }
     }
 
@@ -13402,7 +13876,7 @@ function Show-MaintenanceWindow {
                     # folders are named by date and time, so the last name is the newest.
                     $path = Get-ChildItem -LiteralPath (Join-Path $WorkFolder 'Logs') -Directory -ErrorAction SilentlyContinue |
                         ForEach-Object { Join-Path $_.FullName $ReportFileName } | Where-Object { Test-Path -LiteralPath $_ } |
-                        Sort-Object -Descending | Select-Object -First 1
+                        Sort-Object -Descending | Select-Object -First 1 -Wait
                 }
                 if (-not $path) { Add-GuiLogLine -Text 'There is no report yet. A run writes one when it ends.' -Color Yellow }
                 elseif (-not (Open-Report -Path $path)) { Add-GuiLogLine -Text ('The report could not be opened: {0}' -f $path) -Color Yellow }

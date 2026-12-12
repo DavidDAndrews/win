@@ -1,3 +1,6 @@
-2026.12.12.1
-- A Claude API key that is scoped to the whole organization works now: "AI key" and -SetAiKey take the ID of the workspace to use (-AiWorkspace for one run).
-- The key test says what such a key needs, and its messages no longer end in two full stops.
+2026.12.12.2
+- Windows Update shows how far each update is while it is downloaded and installed, and says whether Windows is still at work when the figure stands still.
+- After the event logs were cleared, the next report lists only what happened since. -ReportAllEvents brings the older archives back into a report.
+- A run no longer writes warnings into PowerShell's own event log, and the report leaves out what Windows wrote about Win-Maint itself.
+- The PSWindowsUpdate module is no longer needed: updates are found, downloaded and installed through Windows' own update interface.
+- A run names the event logs that Windows does not let anyone clear.
