@@ -1,13 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.12.3",
+  "version": "2026.12.12.4",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 999823, "sha256": "05bcb87d095d1b1f46f55c14dc66d3e61328946a4c46e244f8a724ba8aaa57a9" }
+    { "name": "Win-Maint.ps1", "size": 1009023, "sha256": "7b47c8d00243616be3234c71785b0330e7671228f8b6bed6a63db70640e82296" }
   ],
   "notes": [
-    "After a run clears the event logs, its own report no longer lists what it just cleared: only what was logged afterwards.",
-    "What a clearing took out stays saved in the work folder; -ReportAllEvents lists it in a report.",
-    "The report no longer lists the warnings PowerShell writes for the Windows modules Win-Maint loads (about 350 a run)."
+    "The report counts the usually harmless events apart: Critical, Errors and Warnings are the events to look at.",
+    "A new figure, Usually harmless, adds up the rest; the list shows them last and in grey, and its Show box picks either part.",
+    "The bars of the sources and the logs draw the usually harmless events in grey.",
+    "The Report step says how many kinds of event are to look at."
   ],
-  "signature": "HEPyXsb69uU7AJkMAxX5npWgg0+Oq1qNEJOdvPxCabVd7y5SrejEiO27aGfjtl/uqGF0o/f64/mg1FQsa8wU7fILlCrfBvxxONJ5fmLMu/pGyfJm4NOuIFo5PMAy5ihGS+DvLCEmUUhj70nSuokt90HFLpbGvYFvk1kaFQ71Kt1VZvS1J1zmk1e37kLDCSJgxqbCYVUWe3lrIRvSZmSfjlqF+GzAUBDW/11HqNxYE7DywhI4BS5Cxkfq44mXLqgHs/sbjx3RXPA9I9qzk23G4R1nv2aa8zB5d22APwzczjO2J/iUTmSGRP6mC2q7uMc2TWnc+B+tNOlh2vMoC5/Nh3kPW7uOvJyKk3bqZ9vYjcSK4tfYjqhSX+YKQu/NlM9+sqFU1uGjPO4U1kkkdjV8Ndau6jRDvrmiu2T0QuCz2HR+rSqhs0LiTMZ8ti9LkPsBtHJZiJeYkrh/nCDKLJJgIEKBma29iVwF6CCP1ZS+G16EbhAdmKSOCUfC9CPlZz+0"
+  "signature": "C7Fg9U0kw1knSaHEoJkHoy/yMLg4InXLse/B1CHC8wtdGIOJM6ovlLc/3wF6Y2E6KUybaqZVA9FsfreYDBjKtCxqLRAAuqVdNUFmcjh3Lpv7pExBMvgUxsPHzeWcbiZJm/NfGPnAq7pBg0NBtMu2MOZdfyJ/ZhKdRK1cncSw3AuPcFlpPN03lh5Sc/JxLP0uHmHlaErAOfC9IPFwk3nDS8vGY360F6iMYpahInppl4h6V/zE4Q4DfBRpQlhst9zlUrFOzC4IuegqMAzsDIGLBGiwfGPM1hM6gIT7CnJP+T0cHfiPz8w1zHrSaHmVRtjoS6958G6ykU6/0eC7fGyIK+9Ce2UMftXDaNNg7SrWggWERDu5GfyG/etJY71ZflKTJz5dk8pk8QKTHsvjYPwPzqen4anezt5Elj3co33Djm/Gcm5FWVjJWnz66IkSvUwTNQAtP1uXmYC0kdRqNGRrPPRPqrrGD8Dm27yhvU5MMgrGwHQfGkJ++q5cFqYEF69s"
 }
