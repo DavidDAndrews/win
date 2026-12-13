@@ -440,7 +440,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.4'
+$ScriptVersion = '2026.12.12.5'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -4763,6 +4763,19 @@ A program or Windows itself put up an error message. On a server nobody is there
 + Event 56 needs nothing. It is seen with storage that has several paths and with some virtual SCSI controllers.
 - The message holds the text of the box. Search for its exact wording, or use the Ask AI buttons.
 
+@ E:Application Popup:1060 | | A driver was not loaded because it does not fit this Windows
+Windows refused to load a device driver that was built for another kind of system. Whatever needs that driver (a device, the low-level part of a program) does not work; Windows itself runs on.
+= The source Application Popup writes event 1060 to the System log: the driver file "has been blocked from loading due to incompatibility with this system. Please contact your software vendor for a compatible version of the driver." Microsoft's description of the event gives the usual cause as a driver that is not compatible with the operating system it was installed on, typically a 32-bit driver that the installer of a 32-bit program put on 64-bit Windows. Windows on Arm takes only Arm64 drivers, so a driver built for x64 is refused there too. Drivers are also blocked when they have known compatibility problems that could cause crashes. The Service Control Manager logs 7000 for the same driver ("This driver has been blocked from loading") and 7001 for every service that depends on it.
++ The file name in the message identifies the product. Get a version of that product for this Windows and this processor architecture from its maker, or remove the product if it is not needed: the driver is refused at every start until then.
++ Old hardware tools, copy protection, virtual drives and monitoring utilities are the common owners. Trace a driver nobody recognises to its service before anything is deleted.
++ Do not look for ways to force the driver in. The block is by design, and a driver of the wrong architecture cannot run.
+- See which drivers were refused.
+> PS Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Application Popup'; Id = 1060 } -MaxEvents 50 -ErrorAction SilentlyContinue | Group-Object Message | Sort-Object Count -Descending | Format-Table Count, Name -Wrap
+- Find the service that loads the driver (replace the file name).
+> PS Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like '*example.sys' } | Format-List Name, DisplayName, State, StartMode, PathName
+- See whose file it is: its properties name the maker and the product.
+> PS (Get-Item 'C:\Windows\System32\drivers\example.sys').VersionInfo | Format-List CompanyName, ProductName, FileVersion
+
 @ E:Microsoft-Windows-Resource-Exhaustion-Detector:2004 | promote | Windows ran low on memory
 Memory and page file together were nearly full, and Windows named the programs using the most. Programs fail or the machine freezes when this happens.
 = The Resource Exhaustion Detector watches the system commit charge: the virtual memory that programs have been promised, which must be backed by physical memory plus page files (the commit limit). When the charge approaches the limit it writes event 2004 to the System log, "Windows successfully diagnosed a low virtual memory condition", and names the three processes with the largest commit in bytes. At the limit, allocations fail: programs report out-of-memory errors or crash, and services stop answering. The event measures commit, not physical memory in use, so it can appear while Task Manager still shows free memory.
@@ -5273,7 +5286,7 @@ A built-in or Store app could not be started in the background. It mostly happen
 - If an app you use will not open, register the built-in apps again for your account.
 > PS Get-AppxPackage | ForEach-Object { Add-AppxPackage -DisableDevelopmentMode -Register "$($_.InstallLocation)\AppXManifest.xml" -ErrorAction SilentlyContinue }
 
-@ E:Microsoft-Windows-Diagnostics-Performance:100, E:Microsoft-Windows-Diagnostics-Performance:200 | | Windows was slow to start or shut down
+@ E:Microsoft-Windows-Diagnostics-Performance:100/200/101/102/103/109/201/202/203 | | Windows was slow to start or shut down
 Windows measured a start-up or shutdown that took much longer than usual, and names what held it up.
 = The Diagnostic Policy Service measures every start-up and shutdown and writes to `Microsoft-Windows-Diagnostics-Performance/Operational`. 100: "Windows has started up", with the boot duration in milliseconds and a flag that says whether it counts as a degradation; the event data splits the time into `MainPathBootTime` (until the desktop appears) and `BootPostBootTime` (until the system has settled after that). 200 is the same for a shutdown. The level rises with the duration, from Warning through Error to Critical, so a Critical event 100 means a very long start by the service's thresholds and not a failure. Companion events name what was slow: 101 an application, 102 a driver, 103 a service, 109 a device; 201, 202 and 203 are their counterparts for shutdown.
 = The measurement includes time that is not a fault: a start that installs updates, the first start after a feature update, a disk check before Windows starts. Servers with much memory and many disks start slowly by nature, and the time the firmware takes before Windows loads is not counted at all. One long start therefore says little; the series does.
@@ -5411,6 +5424,18 @@ Windows tried to store a Secure Boot update in the machine's firmware and the fi
 - See the state Windows keeps for the certificate update.
 > PS Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\Servicing' -ErrorAction SilentlyContinue | Format-List UEFICA2023Status, UEFICA2023Error
 
+@ E:Microsoft-Windows-Kernel-Boot:124 | | A check for virtualization-based security failed at start-up
+Windows checks at every start whether it can turn on its virtualization-based security (the isolated environment behind memory integrity and Credential Guard), and one of those checks failed. Whether the protections run is the thing to find out; the event alone does not say.
+= The boot loader makes the check in several phases and writes event 124 to the System log when one fails: "The virtualization-based security enablement policy check at phase N failed with status: ...". The status is the reason. Reports of this event tie it to what virtualization-based security (VBS) needs from the machine: processor virtualization switched on in the firmware, Secure Boot, firmware variables the check reads, and a hypervisor that can start. A virtual machine whose host does not pass virtualization through to it logs the event at every start, as does a PC whose firmware settings do not allow what Windows asks for.
++ Decide first whether VBS is wanted on this machine. Where it is not (many virtual machines, older hardware), the event only records that, and nothing needs doing.
++ Where memory integrity or Credential Guard is expected, read the state. If VBS is not running, check the firmware settings for virtualization and Secure Boot, update the firmware, and on a virtual machine enable nested virtualization on the host.
+- See whether VBS runs (2 is running, 1 enabled but not running, 0 off), and what it needs here.
+> PS Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard -ErrorAction SilentlyContinue | Format-List VirtualizationBasedSecurityStatus, RequiredSecurityProperties, AvailableSecurityProperties, SecurityServicesRunning
+- See whether Secure Boot is on.
+> PS Confirm-SecureBootUEFI
+- Read the newest events of this kind, with their status.
+> PS Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Boot'; Id = 124 } -MaxEvents 5 -ErrorAction SilentlyContinue | Format-List TimeCreated, Message
+
 @ E:volmgr:162 | benign | A crash dump was written
 After a crash, Windows wrote the memory dump successfully. The event says so, although it is filed as an error; the crash it belongs to is the thing to look at.
 = The volume manager writes event 162 ("Dump file generation succeeded") to the System log at the first start after a stop error, when the dump has been saved from the page file. Its level is Error only because of how the event is defined. Its opposites are volmgr 161 (the dump could not be created) and volmgr 46 (crash dump initialisation failed).
@@ -5472,6 +5497,29 @@ Windows could not load one of the catalog files that hold the signatures of syst
 - Check the component store and Windows' files.
 > ANY DISM /Online /Cleanup-Image /ScanHealth
 > ANY sfc /scannow
+
+@ E:Microsoft-Windows-CodeIntegrity:3033, E:Microsoft-Windows-CodeIntegrity:3063 | | A protected Windows process refused to load a module
+A Windows process that is protected against tampering was asked to load a DLL or driver that is not signed the way that process demands, and refused it. Windows itself is unharmed; what the module was for (a credential or smart-card add-on, a password filter, a keyboard or input helper) does not work inside that process.
+= Code Integrity logs to `Microsoft-Windows-CodeIntegrity/Operational`. Microsoft describes 3033 as a check that found a process, usually `lsass.exe`, trying to load a module that does not meet the Microsoft signing level requirements, and 3063 as the same for a module that does not meet the security requirements for shared sections. They come with LSA protection, which runs the Local Security Authority as a protected process, and with other protected system processes; the event names the process and the file. While LSA protection is only being audited, the same findings are events 3065 and 3066, and the module is loaded all the same.
++ Find out whose file it is. A module of an installed product (security software, a virtualisation or remote-access tool, a smart-card or password-sync product) needs a version from its maker that is signed for this use; for LSA plug-ins Microsoft requires a Microsoft signature.
++ If nothing that product does is missing, the event can be left. Do not turn off LSA protection or Code Integrity to quiet it.
++ A file nobody can account for, in a system process, deserves a closer look: where it is, who signed it and when it arrived.
+- See which process and which file, and how often.
+> PS Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 300 -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 3033, 3063 } | Group-Object Message | Sort-Object Count -Descending | Select-Object -First 10 Count, Name | Format-Table -Wrap
+- Look at the file's signature (replace the path by the one in the message).
+> PS Get-AuthenticodeSignature 'C:\Windows\System32\example.dll' | Format-List Status, SignerCertificate
+- See whether LSA protection is on.
+> PS Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa' -ErrorAction SilentlyContinue | Format-List RunAsPPL
+
+@ E:Microsoft-Windows-Security-Mitigations:10, E:Microsoft-Windows-Security-Mitigations:9 | benign | A sandboxed process was kept away from the Windows graphics subsystem
+A program runs some of its processes with a protection that forbids them the window and graphics part of the Windows kernel, and one of them tried to use it. The call was turned away (10) or only noted (9). Browsers do this to their own helper processes on purpose.
+= Exploit protection logs to `Microsoft-Windows-Security-Mitigations/KernelMode` and `/UserMode`. Microsoft's table of these events names 9 as the audit and 10 as the block of the mitigation "Disable Win32k system calls": `win32k.sys` is a large attack surface in the kernel and a common way out of a sandbox, so the mitigation stops a thread from becoming a GUI thread. It is meant for processes that show no user interface of their own, and modern browsers switch it on for such processes; the event names the process and its ID.
++ For the processes of a browser or of another program that sandboxes itself, no action is needed: the protection works as its maker intended.
++ It matters when the mitigation was set by an administrator for a program that does show windows: Microsoft notes that any application that displays its interface from a single process is affected. If the program named misbehaves, look at its exploit protection settings.
+- See which programs are named, and how often.
+> PS Get-WinEvent -LogName 'Microsoft-Windows-Security-Mitigations/KernelMode' -MaxEvents 200 -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 9, 10 } | Group-Object { ($_.Message -split "'")[1] } | Sort-Object Count -Descending | Select-Object -First 10 Count, Name | Format-Table -Wrap
+- See the exploit protection settings of one program (replace the name).
+> PS Get-ProcessMitigation -Name 'program.exe' | Select-Object -ExpandProperty SystemCall
 
 @ E:Microsoft-Windows-Servicing:1015 | promote | The component store has damage that was not repaired
 Windows checked its own store of system files, found damaged entries and could not repair all of them. Updates and features can fail to install until the store is repaired.
@@ -5613,6 +5661,16 @@ Windows' database of app packages was locked when something wanted to write to i
 - Check the service.
 > PS Get-Service StateRepository | Format-List Name, Status, StartType
 
+@ E:Microsoft-Windows-StateRepository:100 | benign | The app database turned away a call it does not allow
+Windows' database of app packages was called in a way its database engine does not accept, and refused that one call. The caller carries on; while apps start and update normally, it is log noise.
+= The State Repository keeps the state of all app packages in SQLite databases, and event 100 in `Microsoft-Windows-StateRepository/Operational` passes on a line of that engine's own error log. "Error 0x15: misuse at line N of [...]" is SQLite's result code 21, SQLITE_MISUSE, with the line of its source code and the start of its source ID: the library was used in a way it does not define (a statement or a connection used after it was closed, for instance), so it did nothing and returned the error. Other codes in the same event are other SQLite results; `0x5` is "busy", the companion of event 104.
++ Single events around start-up, sign-in and app updates need nothing. No Microsoft article treats this event as a fault.
++ If apps do not start or update, or the State Repository service is busy without pause while these events run on, treat the repository as damaged: the supported repairs are the component store repair and a new registration of the packages. Do not delete the database files.
+- See how often, and with which codes.
+> PS Get-WinEvent -LogName 'Microsoft-Windows-StateRepository/Operational' -MaxEvents 300 -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq 100 } | Group-Object { ($_.Message -split ':')[0] } | Sort-Object Count -Descending | Format-Table Count, Name -AutoSize
+- Check the service.
+> PS Get-Service StateRepository | Format-List Name, Status, StartType
+
 @ E:Microsoft-Windows-Install-Agent:2007, E:Microsoft-Windows-Install-Agent:2008, E:Microsoft-Windows-Store:8002, E:Microsoft-Windows-Push-To-Install-Service:6003 | benign | The Microsoft Store's background service found nothing to work with
 The part of Windows that updates Store apps ran on a machine where the Store is absent or nobody is signed in to it. On a server that is the normal case.
 = The Store's install service and licence manager log to `Microsoft-Windows-Store/Operational`. Install-Agent 2007: the scan for app updates hit a missing file while it went through the installed package families. 2008: the machine's uptime could not be read for a check the service makes before it replaces an unused app by a stub ("the operating system is not presently configured to run this application"). Store 8002: no Microsoft account tickets could be captured for the user, because none is signed in to the Store. Push-To-Install 6003: the service that installs apps sent from another device could not start its reputation check. All are the same finding: the Store's machinery is present and has nothing to do.
@@ -5656,6 +5714,28 @@ The part of Windows that signs in with a work or school account (Microsoft Entra
 > ANY dsregcmd /status
 - Read the newest events.
 > PS Get-WinEvent -LogName 'Microsoft-Windows-AAD/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue | Where-Object { $_.Level -le 3 } | Format-Table TimeCreated, Id, Message -Wrap
+
+@ E:Microsoft-Windows-AAD:1098 | | A request for a Microsoft Entra token failed
+A program asked Windows for a sign-in token for a work or school account (Microsoft Entra ID), and the request failed. Whether that matters depends on the reason in the message: some are routine, some mean that sign-in to Office, the Store or company resources does not work for this user.
+= The Entra broker of Windows (the Web Account Manager plug-in, package `Microsoft.AAD.BrokerPlugin`) logs to `Microsoft-Windows-AAD/Operational`. Event 1098 reads "Error: 0xCAA5001C Token broker operation failed", followed by the operation (such as `GetTokenSilently`), an error code and a description that usually begins with an `AADSTS` number from the Entra sign-in service. That number is the reason, and Microsoft's list of AADSTS error codes explains each. `AADSTS65002`, for one, says that a Microsoft application asked for a token for a Microsoft service it is not pre-authorized for; neither a user nor an administrator can change that.
+= Microsoft's own article on this event describes one cause on the machine itself: missing permissions on the broker's registry key `...\AppModel\SystemAppData\Microsoft.AAD.BrokerPlugin_cw5n1h2txyewy\PSR` in the user's hive, with failing sign-in to the Store for Business and Enterprise State Roaming as the symptoms. The fix there is to restore inheritance on that key.
++ Read the AADSTS number and look it up before anything else. A silent request that fails for a reason on the service's side, on a machine where sign-in works, needs nothing.
++ Where a user cannot sign in to Office or to company resources, check the device with `dsregcmd /status` (the join state and the primary refresh token) and the time, the proxy and access to `login.microsoftonline.com`, as Microsoft's device troubleshooting says.
++ On a machine that is not joined and has no work account, see events 1097 and 1104 of the same log: the component has nothing to work with.
+- Read the newest of these events with their AADSTS numbers.
+> PS Get-WinEvent -LogName 'Microsoft-Windows-AAD/Operational' -MaxEvents 100 -ErrorAction SilentlyContinue | Where-Object { $_.Id -eq 1098 } | Select-Object -First 5 | Format-List TimeCreated, Message
+- See the state of the device and of its token.
+> ANY dsregcmd /status
+
+@ E:Microsoft-Windows-User Device Registration:360, E:Microsoft-Windows-User Device Registration:362 | benign | Windows Hello for Business was not offered at sign-in
+At sign-in Windows checked whether to offer the set-up of Windows Hello for Business (a PIN or biometrics tied to a work account) and found that this machine or this user does not qualify. Nothing was offered, and signing in is not affected.
+= The check runs after a sign-in and its result goes to `Microsoft-Windows-User Device Registration/Admin`: "Windows Hello for Business provisioning will not be launched", followed by the prerequisites one by one with Yes, No or Not Tested (the device is Microsoft Entra joined or hybrid joined, the user signed in with Entra credentials, the policy is enabled, the session is not a Remote Desktop session, and others). Microsoft names this log as the place to read the state of the prerequisite checks; the same answers are in the output of `dsregcmd /status` under the prerequisite check for NGC. Provisioning starts only when every check passes.
++ On a machine that is not joined to Microsoft Entra ID or a domain, or where Windows Hello for Business is not being rolled out, no action is needed: the first check that says No is the reason, and it is the expected one.
++ Where Windows Hello for Business is wanted and is not offered, read which prerequisite says No and follow Microsoft's deployment guide for that trust model. A device that joined a moment ago may need some time before its device authentication succeeds.
+- See the join state and the prerequisite check.
+> ANY dsregcmd /status
+- Read the newest result.
+> PS Get-WinEvent -LogName 'Microsoft-Windows-User Device Registration/Admin' -MaxEvents 20 -ErrorAction SilentlyContinue | Where-Object { $_.Id -in 360, 362 } | Select-Object -First 1 | Format-List TimeCreated, Id, Message
 
 @ E:Microsoft-Windows-LiveId:6113 | benign | The Microsoft account helper found no account to tidy up
 The service that handles Microsoft accounts (the personal kind) was asked to clean up an identity that does not exist on this machine. Nothing is affected.
@@ -5903,6 +5983,17 @@ A Windows Server feature is on although a feature it is built on is off. The fea
 > PS Get-WindowsFeature -Name 'NET-WCF*' | Format-Table Name, InstallState -AutoSize
 - Install the missing parent (replace the name by the one in the message).
 > PS Install-WindowsFeature -Name 'NET-WCF-Services45'
+
+@ E:Microsoft-Windows-Windows Firewall With Advanced Security:2042 | benign | The firewall could not read one of its own settings at start-up
+When the firewall service started it could not read an internal setting and noted that. The firewall works: its profiles are on and its rules apply. It is a known flaw of some Windows 11 updates.
+= Event 2042, "Config Read Failed", is written to the System log by the firewall service when it starts, once or twice at every start, with the number of the setting and an error such as "More data is available" or "Access is denied". Microsoft confirmed the first form in 2025 for Windows 11, version 24H2: the event came with an update, belongs to a feature that was still under development, does not indicate a problem with Windows Firewall and can be disregarded. The second form appeared with updates of late 2026 and is answered the same way on Microsoft's forum: a setting the service still tries to read, fails on, and goes on without.
++ No action is needed while the firewall's profiles are on. A later cumulative update takes the event away.
++ Resetting the firewall (`netsh advfirewall reset`) does not help and throws away the machine's own rules. Uninstalling an update to quiet the event gives up that update's security fixes.
++ Take it seriously only together with real symptoms: a profile that is off, rules that do not apply, or the service not running.
+- See that the three profiles are on.
+> PS Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction, DefaultOutboundAction -AutoSize
+- See that the service runs.
+> PS Get-Service mpssvc | Format-List Name, Status, StartType
 
 @ E:Generic | | No description is built in for this event
 This report has no description of its own for the event. Its source and ID identify it everywhere, so its meaning is quick to find, and the Ask AI row below puts the question, with the event's own text, to an assistant.
