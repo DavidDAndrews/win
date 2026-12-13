@@ -449,7 +449,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.6'
+$ScriptVersion = '2026.12.12.7'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -10495,6 +10495,36 @@ function Get-OldLogWarning {
     return ($lines -join [Environment]::NewLine)
 }
 
+function Get-OldLogResult {
+    # What the step "Delete all earlier logs" says when it is through. -Runs and -Bytes are
+    # the earlier runs that were there and -Entries how many folders and files that was;
+    # -LeftRuns and -LeftBytes are what is still there afterwards, and -Left names what
+    # could not be deleted. Line is the line for the log, Note the step's note, Kept the
+    # line that names what was left (empty when nothing was) and Warning whether the step
+    # ends as a warning. With something left the figures are what really went: up to
+    # 2026.12.12.6 the line gave the whole count and size although a file was still there
+    # (seen on 2026-12-12 with a report that was held open). Pure.
+    param([string]$Folder, [int]$Runs = 0, [double]$Bytes = 0, [int]$Entries = 0, [int]$LeftRuns = 0, [double]$LeftBytes = 0, [string[]]$Left = @())
+    $names = @($Left | Where-Object { $_ })
+    if ($names.Count -eq 0) {
+        return @{
+            Line    = 'Deleted the logs of {0} earlier run(s) in {1}: {2}.' -f $Runs, $Folder, (Format-Size $Bytes)
+            Note    = 'deleted the logs of {0} earlier run(s), {1}' -f $Runs, (Format-Size $Bytes)
+            Kept    = ''
+            Warning = $false
+        }
+    }
+    $goneRuns = [Math]::Max(0, $Runs - $LeftRuns)
+    $goneBytes = [Math]::Max([double]0, $Bytes - $LeftBytes)
+    $total = [Math]::Max($Entries, $names.Count)
+    return @{
+        Line    = 'Deleted the logs of {0} of {1} earlier run(s) in {2}: {3} of {4}.' -f $goneRuns, $Runs, $Folder, (Format-Size $goneBytes), (Format-Size $Bytes)
+        Note    = '{0} of {1} could not be deleted; deleted {2} of {3}' -f $names.Count, $total, (Format-Size $goneBytes), (Format-Size $Bytes)
+        Kept    = 'Not deleted, because something holds them open: {0} ({1} left)' -f ($names -join ', '), (Format-Size $LeftBytes)
+        Warning = $true
+    }
+}
+
 function Test-OwnEvent {
     # Whether an event is one that Windows wrote about Win-Maint itself and not about the
     # machine. PowerShell keeps a record of this script's text (ID 4104, as a warning, for
@@ -13001,11 +13031,19 @@ function Invoke-OldLogRemoval {
         Remove-Item -LiteralPath $entry.FullName -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false
         if (Test-Path -LiteralPath $entry.FullName) { $left.Add([string]$entry.Name) }
     }
-    Write-Info ('Deleted the logs of {0} earlier run(s) in {1}: {2}.' -f $found.Runs, $found.Root, (Format-Size $found.Bytes)) Green
-    $script:StepNote = 'deleted the logs of {0} earlier run(s), {1}' -f $found.Runs, (Format-Size $found.Bytes)
-    if ($left.Count -gt 0) {
-        Write-Info ('Not deleted, because something holds them open: {0}' -f ($left -join ', ')) Yellow
-        Set-StepOutcome -Status Warning -Note ('{0} of {1} could not be deleted' -f $left.Count, @($found.Entries).Count)
+    # What is said is what really went: a file that something holds open stays, and its
+    # folder with it, so what is still there is measured again (Get-OldLogResult)
+    $still = @{ Runs = 0; Bytes = 0.0 }
+    if ($left.Count -gt 0) { $still = Get-OldLogEntry -Except $own }
+    $said = Get-OldLogResult -Folder $found.Root -Runs $found.Runs -Bytes $found.Bytes -Entries @($found.Entries).Count -LeftRuns $still.Runs -LeftBytes $still.Bytes -Left $left.ToArray()
+    if ($said.Warning) {
+        Write-Info $said.Line
+        Write-Info $said.Kept Yellow
+        Set-StepOutcome -Status Warning -Note $said.Note
+    }
+    else {
+        Write-Info $said.Line Green
+        $script:StepNote = $said.Note
     }
 }
 

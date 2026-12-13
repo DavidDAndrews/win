@@ -34,7 +34,7 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-AiProvider', 'Test-AiEndpoint', 'Test-AiWorkspace', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
     'ConvertTo-AiPlainText', 'ConvertFrom-AiAnswer', 'Get-AiCacheKey', 'Get-AiGroupKey', 'ConvertTo-AiGuide', 'Get-AiModelRequest', 'ConvertFrom-AiModelList',
     'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText', 'ConvertTo-OptionSafeText',
-    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent', 'Test-EventHarmless', 'Get-EventSplit', 'Get-ClearingNote', 'Get-OldLogWarning', 'Test-StepOff', 'Get-StepRowXaml'
+    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent', 'Test-EventHarmless', 'Get-EventSplit', 'Get-ClearingNote', 'Get-OldLogWarning', 'Get-OldLogResult', 'Test-StepOff', 'Get-StepRowXaml'
 $source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $source[$f.Name] = $f.Extent.Text }
@@ -1044,6 +1044,20 @@ Test-That 'old logs: the warning says what a tick means' ($said -match '^Ticking
 Test-That 'old logs: the warning says how much is there, and that it cannot be undone' ($said -match 'There are 6 earlier run\(s\) there now, 188[.,]0 MB\. They cannot be brought back\. The log and the report of this run are kept\.')
 Test-That 'old logs: the warning says what a preview does and what the buttons do' ($said -match 'A preview deletes nothing' -and $said -match 'OK keeps the box ticked\. Cancel takes the tick away\.$')
 Test-That 'old logs: the warning without earlier runs' ((Get-OldLogWarning -Folder 'C:\Win-Maint\Logs') -match 'There are no earlier runs there now\.')
+# What the step says when it is through: what really went, also when something was left
+$gone = Get-OldLogResult -Folder 'C:\Win-Maint\Logs' -Runs 9 -Bytes 359MB -Entries 9
+Test-Equal 'old logs: the line when everything went' ('Deleted the logs of 9 earlier run(s) in C:\Win-Maint\Logs: {0}.' -f (Format-Size 359MB)) $gone.Line
+Test-Equal 'old logs: the note when everything went' ('deleted the logs of 9 earlier run(s), {0}' -f (Format-Size 359MB)) $gone.Note
+Test-That 'old logs: everything gone is no warning, and names nothing' ((-not $gone.Warning) -and $gone.Kept -eq '')
+$part = Get-OldLogResult -Folder 'C:\Win-Maint\Logs' -Runs 4 -Bytes 100MB -Entries 5 -LeftRuns 1 -LeftBytes 30MB -Left '2026-12-12_2040'
+Test-Equal 'old logs: with something left the line says what really went' ('Deleted the logs of 3 of 4 earlier run(s) in C:\Win-Maint\Logs: {0} of {1}.' -f (Format-Size 70MB), (Format-Size 100MB)) $part.Line
+Test-Equal 'old logs: with something left the note says how many, and how much went' ('1 of 5 could not be deleted; deleted {0} of {1}' -f (Format-Size 70MB), (Format-Size 100MB)) $part.Note
+Test-Equal 'old logs: what was left is named, with its size' ('Not deleted, because something holds them open: 2026-12-12_2040 ({0} left)' -f (Format-Size 30MB)) $part.Kept
+Test-That 'old logs: something left is a warning' ([bool]$part.Warning)
+$kept = Get-OldLogResult -Folder 'C:\Win-Maint\Logs' -Runs 1 -Bytes 507KB -Entries 1 -LeftRuns 1 -LeftBytes 505KB -Left '2026-12-12_2040'
+Test-Equal 'old logs: a run whose report stays is not counted as deleted' ('Deleted the logs of 0 of 1 earlier run(s) in C:\Win-Maint\Logs: {0} of {1}.' -f (Format-Size 2KB), (Format-Size 507KB)) $kept.Line
+$more = Get-OldLogResult -Folder 'C:\Win-Maint\Logs' -Runs 1 -Bytes 1KB -Entries 1 -LeftRuns 2 -LeftBytes 3KB -Left 'a', '', 'b'
+Test-Equal 'old logs: more left than there was counts as nothing deleted, and empty names are passed over' ('Deleted the logs of 0 of 1 earlier run(s) in C:\Win-Maint\Logs: {0} of {1}.|2 of 2 could not be deleted; deleted {0} of {1}|a, b' -f (Format-Size 0), (Format-Size 1KB)) ('{0}|{1}|{2}' -f $more.Line, $more.Note, ($more.Kept -replace '^.*open: (.*) \(.*$', '$1'))
 # The step that deletes them: the first of the steps, off unless it is asked for, in red in the window
 $first = $StepDefinitions[0]
 Test-Equal 'old logs: the first step is the one that deletes the earlier logs' 'OldLogs|Delete all earlier logs|DeleteOldLogs|True|' ('{0}|{1}|{2}|{3}|{4}' -f $first.Key, $first.Name, $first.On, $first.Danger, $first.Skip)

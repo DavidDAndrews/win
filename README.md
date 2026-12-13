@@ -154,6 +154,8 @@ not replaced. A Win-Maint that the launcher has just installed or checked does n
   with a warning that says so, how many runs and how much are there, and that they cannot be
   brought back; **Cancel** takes the tick away. The log and the report of the run itself are
   kept, a preview only says what would be deleted, and after a run the box is unticked again.
+  A log that something holds open stays: the step then says how much really went and what
+  was left, ends as a warning, and the next run with the step deletes the rest.
   On the command line it is `-DeleteOldLogs`.
 - **Describe events with AI**, under the Report step, has an AI provider describe the events the
   report lists. It can be ticked once a key is stored: **AI key** beside it opens a dialog to

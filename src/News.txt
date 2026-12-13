@@ -1,5 +1,3 @@
-2026.12.12.6
-- A new first step in red, "Delete all earlier logs": off unless you tick it, or give -DeleteOldLogs.
-- It removes the reports, saved event logs and DISM and CBS logs of every earlier run from the Win-Maint folder.
-- Ticking it shows what that means first, with how many runs and how much; Cancel takes the tick back.
-- The next reports still count from the last clearing of the event logs: its time is kept when the logs go.
+2026.12.12.7
+- Delete all earlier logs: when a log is held open and stays, the run now says how much really went, not what was there.
+- The step's warning names what was left, with its size, and the summary says how many could not be deleted.
