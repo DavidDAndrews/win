@@ -184,6 +184,14 @@
     Win-Maint, this run's own clearing included: what a clearing took out of the logs is
     saved in the work folder and not listed again.
 
+.PARAMETER DeleteOldLogs
+    Turns on the step "Delete all earlier logs", the only step that is off unless it is
+    asked for. It runs first and deletes everything in the work folder's Logs folder but
+    this run's own folder: the reports of the earlier runs, the event logs they saved before
+    they cleared them, and their DISM and CBS logs. They cannot be brought back. In the
+    window it is the step in red letters, which asks before it stays ticked. A preview only
+    says what would be deleted.
+
 .PARAMETER SetAiKey
     Asks for the AI provider, its API key and its model, checks the key with the provider and
     stores it for this machine, then ends without running anything. The key is typed unseen
@@ -321,6 +329,7 @@ param(
     [switch]$SkipReport,
     [switch]$NoReportOpen,
     [switch]$ReportAllEvents,
+    [switch]$DeleteOldLogs,
     [switch]$NoAiLookup,
     [string]$AiProvider = '',
     [string]$AiModel = '',
@@ -440,12 +449,18 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.5'
+$ScriptVersion = '2026.12.12.6'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
-# switch that turns it off, About is the line under its name in the window.
+# switch that turns it off, About is the line under its name in the window. The first step is
+# the one that is off unless it is asked for: it has On, the switch that turns it on, where
+# the others have Skip, and Danger, which makes the window draw it in red.
 $StepDefinitions = @(
+    @{ Key = 'OldLogs'; Name = 'Delete all earlier logs'; On = 'DeleteOldLogs'; Danger = $true
+        About = 'Deletes ALL logs of earlier runs in the Win-Maint folder. Cannot be undone.'
+        Action = { Invoke-OldLogRemoval }
+    }
     @{ Key = 'Repair'; Name = 'Component store repair'; Skip = 'SkipRepair'
         About = 'DISM from a verified Windows image, then SFC'
         Action = { param($p) Invoke-ComponentRepair -Platform $p }
@@ -3579,6 +3594,7 @@ $ReportEventSeconds = 90       # most time spent reading event logs
 $ReportEventsPerFile = 3000    # newest events read from one log or archive
 $ReportEventGroups = 400       # most kinds of event listed
 $ReportRunFile = 'run.pid'     # in a run's log folder: the processes that made its report (see Test-OwnEvent)
+$ClearingNoteFile = 'last-clearing.json'   # in the work folder: what a deletion of the earlier logs kept of them (see Get-ClearingNote)
 $ReportRunOnceName = 'WinMaintReport'
 
 # --- Event descriptions from an AI provider (see Invoke-AiLookup)
@@ -10364,8 +10380,8 @@ function Get-EventHistoryPlan {
     # after you try to clear them"): Since is the time of the newest clearing, this run's own
     # included (Own says that it is this run's), and no archive is read; Left is how many are
     # kept and not read. With -All every archive is read and every event counts. Pure.
-    param([object[]]$Archive = @(), [string]$Current = '', [switch]$All)
-    $plan = @{ Read = @(); Since = $null; SinceRun = ''; Left = 0; Own = $false }
+    param([object[]]$Archive = @(), [string]$Current = '', [switch]$All, $Note = $null)
+    $plan = @{ Read = @(); Since = $null; SinceRun = ''; Left = 0; Own = $false; Noted = $false }
     $sorted = @($Archive | Where-Object { $_ -and $_.Name } | Sort-Object { [string]$_.Name } -Descending)
     if ($All) {
         $plan.Read = @($sorted | ForEach-Object { [string]$_.Name })
@@ -10381,7 +10397,102 @@ function Get-EventHistoryPlan {
         $plan.SinceRun = [string]$newest.Name
         $plan.Own = ([string]$newest.Name -eq $Current)
     }
+    # A run that deleted the logs of the runs before it (-DeleteOldLogs) took the archive of
+    # the last clearing away and kept its time (see Get-ClearingNote): the clearing still
+    # counts, as long as no archive that is there is newer (Noted)
+    if ($Note -and $Note.Time -and ($null -eq $plan.Since -or [datetime]$Note.Time -gt [datetime]$plan.Since)) {
+        $plan.Since = [datetime]$Note.Time
+        $plan.SinceRun = [string]$Note.Run
+        $plan.Own = $false
+        $plan.Noted = $true
+    }
     return $plan
+}
+
+function Get-ClearingNote {
+    # What a run that deletes the logs of the earlier runs (-DeleteOldLogs) keeps of them for
+    # the reports to come: when the event logs were last cleared, and the processes of the
+    # runs since then. Without it the next report would list again what a log that cannot be
+    # cleared still holds from before that clearing, and what Windows wrote about those runs
+    # themselves (see Get-EventHistoryPlan and Test-OwnEvent). -Archive: the runs whose
+    # folders hold archived event logs (Name, Time), as for Get-EventHistoryPlan. -Run: the
+    # run folders with the processes noted in them (Name, Process). -Note: what an earlier
+    # deletion kept (Run, Time, Process). Returns Run, Time and Process, or nothing when
+    # there is nothing to keep. Pure.
+    param([object[]]$Archive = @(), [object[]]$Run = @(), $Note = $null)
+    $newest = $null
+    foreach ($one in @($Archive | Where-Object { $_ -and $_.Name -and $_.Time })) {
+        if ($null -eq $newest -or [datetime]$one.Time -gt [datetime]$newest.Time) { $newest = @{ Name = [string]$one.Name; Time = [datetime]$one.Time; Old = $false } }
+    }
+    if ($Note -and $Note.Time -and ($null -eq $newest -or [datetime]$Note.Time -ge [datetime]$newest.Time)) {
+        $newest = @{ Name = [string]$Note.Run; Time = [datetime]$Note.Time; Old = $true }
+    }
+    $from = if ($newest) { [string]$newest.Name } else { '' }
+    $numbers = New-Object 'System.Collections.Generic.List[int]'
+    # The processes an earlier deletion kept count while its clearing is still the newest
+    if ($Note -and ($null -eq $newest -or $newest.Old)) {
+        foreach ($number in @($Note.Process)) { if ([int]$number -gt 0 -and -not $numbers.Contains([int]$number)) { $numbers.Add([int]$number) } }
+    }
+    foreach ($one in @($Run | Where-Object { $_ -and $_.Name })) {
+        if ($from -and [string]$one.Name -lt $from) { continue }
+        foreach ($number in @($one.Process)) { if ([int]$number -gt 0 -and -not $numbers.Contains([int]$number)) { $numbers.Add([int]$number) } }
+    }
+    if (-not $newest -and $numbers.Count -eq 0) { return $null }
+    # Windows uses a process number again in time: the newest 400 are enough
+    if ($numbers.Count -gt 400) { $numbers.RemoveRange(0, $numbers.Count - 400) }
+    return @{ Run = $from; Time = $(if ($newest) { $newest.Time } else { $null }); Process = $numbers.ToArray() }
+}
+
+function Test-StepOff {
+    # Whether a step is left out of a run. -Given: the switches the run was given, by name.
+    # A step is on unless its Skip switch was given; the step with On (the one that is off
+    # unless it is asked for) is on only when that switch was. Pure.
+    param($Step, [string[]]$Given = @())
+    if ($Step.On) { return ($Given -notcontains [string]$Step.On) }
+    return ($Given -contains [string]$Step.Skip)
+}
+
+function Test-StepSwitchedOff {
+    # Test-StepOff for this run: with the step's switch as the command line gave it
+    param($Step)
+    $name = if ($Step.On) { [string]$Step.On } else { [string]$Step.Skip }
+    $given = @()
+    if ((Get-Variable -Name $name -ValueOnly).IsPresent) { $given = @($name) }
+    return (Test-StepOff -Step $Step -Given $given)
+}
+
+function Get-StepRowXaml {
+    # The window's row for one step, from -Template ($WindowStepXaml): its tick box, its
+    # mark, its name and the line under it. The step that is off unless asked for starts
+    # unticked, and a step with Danger has its name and that line in red. Pure.
+    param($Step, [string]$Template)
+    $row = $Template.Replace('@KEY@', [string]$Step.Key).Replace('@NAME@', [Security.SecurityElement]::Escape([string]$Step.Name)).Replace('@ABOUT@', [Security.SecurityElement]::Escape([string]$Step.About))
+    if ($Step.On) { $row = $row.Replace('IsChecked="True"', 'IsChecked="False"') }
+    if ($Step.Danger) {
+        $row = $row.Replace('Style="{StaticResource StepName}"', 'Style="{StaticResource StepName}" Foreground="#FFFF6B68"')
+        $row = $row.Replace('Style="{StaticResource StepNote}"', 'Style="{StaticResource StepNote}" Foreground="#FFFF6B68"')
+    }
+    return $row
+}
+
+function Get-OldLogWarning {
+    # What the window says when the box of its red step, "Delete all earlier logs", is
+    # ticked. -Folder is the Logs folder; -Count and -Bytes are the earlier runs in it now.
+    # Pure.
+    param([string]$Folder, [int]$Count = 0, [double]$Bytes = 0)
+    $there = if ($Count -gt 0) { 'There are {0:N0} earlier run(s) there now, {1}.' -f $Count, (Format-Size $Bytes) } else { 'There are no earlier runs there now.' }
+    $lines = @(
+        'Ticking this box means that Win-Maint removes all the logs of all its earlier runs, so that this machine is cleaned of the whole history of those logs. It is the first step of the run.'
+        ''
+        ('Everything it kept of those runs in {0} is deleted: their reports, the event logs they saved before they cleared them, and their DISM and CBS logs.' -f $Folder)
+        ''
+        ('{0} They cannot be brought back. The log and the report of this run are kept.' -f $there)
+        ''
+        'A preview deletes nothing and says what a real run would delete.'
+        ''
+        'OK keeps the box ticked. Cancel takes the tick away.'
+    )
+    return ($lines -join [Environment]::NewLine)
 }
 
 function Test-OwnEvent {
@@ -10444,7 +10555,10 @@ function Get-ReportEventHistory {
         $entry = [pscustomobject]@{ Name = [string]$run.Name; Time = $first; Files = $files }
         $kept.Add($entry)
     }
-    $plan = Get-EventHistoryPlan -Archive $kept.ToArray() -Current (Split-Path $RunLogFolder -Leaf) -All:$ReportAllEvents
+    # What a deletion of the earlier logs kept of them: the time of the last clearing, and the
+    # processes of the runs since
+    $noteKept = Read-ClearingNote
+    $plan = Get-EventHistoryPlan -Archive $kept.ToArray() -Current (Split-Path $RunLogFolder -Leaf) -All:$ReportAllEvents -Note $noteKept
     $since = $plan.Since
     # The processes of Win-Maint whose own events may be in the logs: this one, and those of
     # the runs since the last clearing, each of which left its number in its log folder
@@ -10477,6 +10591,9 @@ function Get-ReportEventHistory {
             }
         }
         catch { Write-Verbose ('A run''s process number was not read: {0}' -f $_.Exception.Message) }
+    }
+    if ($noteKept) {
+        foreach ($number in @($noteKept.Process)) { if ([int]$number -gt 0 -and -not $mine.Contains([int]$number)) { $mine.Add([int]$number) } }
     }
     $newer = if ($since) { " and TimeCreated[@SystemTime>='{0}']" -f ([datetime]$since).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', $invariant) } else { '' }
     $serious = '*[System[(Level=1 or Level=2 or Level=3){0}]]' -f $newer
@@ -10628,6 +10745,9 @@ function Get-ReportEventHistory {
     if ($since -and $plan.Own) {
         $notes.Add(('Listed are the events since {0}: this run saved the event logs and cleared them then. What they held before is not listed; it is kept under {1} ({2} archive(s) in all), and -ReportAllEvents lists it.' -f (Format-ReportDate $since), (Join-Path $WorkFolder 'Logs'), $plan.Left))
     }
+    elseif ($since -and $plan.Noted) {
+        $notes.Add(('Listed are the events since {0}: Win-Maint saved the event logs and cleared them then. What they held before is not listed, and the logs of that run have been deleted since (-DeleteOldLogs).' -f (Format-ReportDate $since)))
+    }
     elseif ($since) {
         $notes.Add(('Listed are the events since {0}: Win-Maint saved the event logs and cleared them then. What they held before is not listed; {1} archive(s) are kept under {2}, and -ReportAllEvents lists their events here too.' -f (Format-ReportDate $since), $plan.Left, (Join-Path $WorkFolder 'Logs')))
     }
@@ -10648,7 +10768,7 @@ function Get-ReportEventHistory {
     return @{
         Groups = $listed; Counts = $counts; Days = $days; More = ($all.Count - $listed.Count); FilesRead = $state.Files
         First = $state.First; Last = $state.Last; Sources = $sources.ToArray(); Notes = $notes.ToArray()
-        Since = $since; SinceRun = $plan.SinceRun; Left = $plan.Left; All = [bool]$ReportAllEvents; Own = [bool]$plan.Own
+        Since = $since; SinceRun = $plan.SinceRun; Left = $plan.Left; All = [bool]$ReportAllEvents; Own = [bool]$plan.Own; Noted = [bool]$plan.Noted
     }
 }
 
@@ -11543,6 +11663,9 @@ function Get-EventHistoryLead {
     $same = 'The same event is listed once, with how often it happened.'
     if ($History -and $History.Since -and $History.Own) {
         return ('The critical, error and warning events of this machine since {0}, when this run cleared the event logs: from the live event logs and from archives Windows made itself. {1} What the logs held before was saved and is not listed here.' -f (Format-ReportDate $History.Since), $same)
+    }
+    if ($History -and $History.Since -and $History.Noted) {
+        return ('The critical, error and warning events of this machine since {0}, when Win-Maint last cleared the event logs: from the live event logs and from archives Windows made itself. {1} What the logs held before is not listed here, and the logs of that run have been deleted since.' -f (Format-ReportDate $History.Since), $same)
     }
     if ($History -and $History.Since) {
         return ('The critical, error and warning events of this machine since {0}, when Win-Maint last cleared the event logs: from the live event logs and from archives Windows made itself. {1} What the logs held before was saved by that run and is not listed here.' -f (Format-ReportDate $History.Since), $same)
@@ -12772,6 +12895,120 @@ function Invoke-FolderProtection {
 #endregion
 
 #region Main
+function Read-ClearingNote {
+    # What a deletion of the earlier logs kept of them (see Get-ClearingNote): Run, Time and
+    # Process, from the note in the work folder. Nothing when there is no note, or none that
+    # can be read.
+    $file = Join-Path $WorkFolder $ClearingNoteFile
+    if (-not [IO.File]::Exists($file)) { return $null }
+    try {
+        $data = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($file))
+        $time = $null
+        # PowerShell 7 reads a time in a JSON text as a time, Windows PowerShell as a text
+        if ($data.Time -is [datetime]) { $time = [datetime]$data.Time }
+        elseif ([string]$data.Time) { $time = [datetime]::Parse([string]$data.Time, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind) }
+        if ($time -and $time.Kind -eq [DateTimeKind]::Utc) { $time = $time.ToLocalTime() }
+        $numbers = New-Object 'System.Collections.Generic.List[int]'
+        foreach ($entry in @($data.Process)) {
+            $number = 0
+            if ([int]::TryParse([string]$entry, [ref]$number) -and $number -gt 0) { $numbers.Add($number) }
+        }
+        return @{ Run = [string]$data.Run; Time = $time; Process = $numbers.ToArray() }
+    }
+    catch {
+        Write-Verbose ('The note about the last clearing of the event logs was not read: {0}' -f $_.Exception.Message)
+        return $null
+    }
+}
+
+function Save-ClearingNote {
+    # Writes what Get-ClearingNote returned to the work folder. A .NET call, so that a
+    # -WhatIf preference does not stop it: it is called only where a deletion is under way.
+    param($Note)
+    if (-not $Note) { return }
+    $data = [ordered]@{
+        Run     = [string]$Note.Run
+        Time    = $(if ($Note.Time) { ([datetime]$Note.Time).ToString('o', [Globalization.CultureInfo]::InvariantCulture) } else { '' })
+        Process = @($Note.Process)
+    }
+    [IO.File]::WriteAllText((Join-Path $WorkFolder $ClearingNoteFile), (ConvertTo-Json -InputObject $data -Compress), (New-Object Text.UTF8Encoding($false)))
+}
+
+function Get-OldLogEntry {
+    # What the work folder's Logs folder holds of earlier runs: every folder and file in it
+    # but the folder named -Except (a run's own), with Runs (how many folders) and Bytes.
+    param([string]$Except = '')
+    $root = Join-Path $WorkFolder 'Logs'
+    $entries = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue | Where-Object { -not $Except -or $_.Name -ne $Except })
+    $bytes = 0.0
+    $runs = 0
+    foreach ($entry in $entries) {
+        if ($entry.PSIsContainer) {
+            $runs++
+            foreach ($file in @(Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)) { $bytes += [double]$file.Length }
+        }
+        else { $bytes += [double]$entry.Length }
+    }
+    return @{ Root = $root; Entries = $entries; Runs = $runs; Bytes = $bytes }
+}
+
+function Invoke-OldLogRemoval {
+    # The step "Delete all earlier logs" (-DeleteOldLogs, the window's red step): deletes
+    # the logs of all earlier runs, which is everything in the work folder's Logs folder but
+    # this run's own folder (the owner,
+    # 2026-12-12: "the utility will remove all previous logs in the logging folder for all
+    # the previous runs so the system can be cleaned out of all previous history of the
+    # logs"). What the reports to come need of them is kept in a note first: when the event
+    # logs were last cleared, and the processes of the runs since (see Get-ClearingNote).
+    $own = [string](Split-Path $RunLogFolder -Leaf)
+    # Without the name of this run's folder nothing is deleted: its log is being written
+    if (-not $own) { return }
+    $found = Get-OldLogEntry -Except $own
+    if (@($found.Entries).Count -eq 0) {
+        Write-Info ('There are no logs of earlier runs in {0}.' -f $found.Root)
+        $script:StepNote = 'no earlier logs'
+        return
+    }
+    $what = 'Delete the logs of {0} earlier run(s), {1}: their reports, saved event logs, DISM and CBS logs' -f $found.Runs, (Format-Size $found.Bytes)
+    # The note of the step, whether it deletes or, in a preview, only says so
+    $script:StepNote = '{0} earlier run(s), {1}' -f $found.Runs, (Format-Size $found.Bytes)
+    if (-not (Confirm-Action $found.Root $what)) { return }
+    try {
+        $archives = New-Object System.Collections.Generic.List[object]
+        $runs = New-Object System.Collections.Generic.List[object]
+        foreach ($entry in @($found.Entries | Where-Object { $_.PSIsContainer })) {
+            $saved = @(Get-ChildItem -LiteralPath (Join-Path $entry.FullName 'EventLogs') -Filter '*.evtx' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
+            if ($saved.Count -gt 0) {
+                $one = [pscustomobject]@{ Name = [string]$entry.Name; Time = $saved[0].LastWriteTime }
+                $archives.Add($one)
+            }
+            $noted = Join-Path $entry.FullName $ReportRunFile
+            if ([IO.File]::Exists($noted)) {
+                $numbers = New-Object 'System.Collections.Generic.List[int]'
+                foreach ($line in ([IO.File]::ReadAllText($noted) -split '\r?\n')) {
+                    $number = 0
+                    if ([int]::TryParse($line.Trim(), [ref]$number) -and $number -gt 0) { $numbers.Add($number) }
+                }
+                $one = [pscustomobject]@{ Name = [string]$entry.Name; Process = $numbers.ToArray() }
+                $runs.Add($one)
+            }
+        }
+        Save-ClearingNote (Get-ClearingNote -Archive $archives.ToArray() -Run $runs.ToArray() -Note (Read-ClearingNote))
+    }
+    catch { Write-Info ('What the next reports need of the earlier logs could not be kept: {0}' -f $_.Exception.Message) Yellow }
+    $left = New-Object System.Collections.Generic.List[string]
+    foreach ($entry in @($found.Entries)) {
+        Remove-Item -LiteralPath $entry.FullName -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false
+        if (Test-Path -LiteralPath $entry.FullName) { $left.Add([string]$entry.Name) }
+    }
+    Write-Info ('Deleted the logs of {0} earlier run(s) in {1}: {2}.' -f $found.Runs, $found.Root, (Format-Size $found.Bytes)) Green
+    $script:StepNote = 'deleted the logs of {0} earlier run(s), {1}' -f $found.Runs, (Format-Size $found.Bytes)
+    if ($left.Count -gt 0) {
+        Write-Info ('Not deleted, because something holds them open: {0}' -f ($left -join ', ')) Yellow
+        Set-StepOutcome -Status Warning -Note ('{0} of {1} could not be deleted' -f $left.Count, @($found.Entries).Count)
+    }
+}
+
 function Invoke-Maintenance {
     $startTime = Get-Date
     # A work folder this run makes is Win-Maint's own (see "Folder protection")
@@ -12842,7 +13079,10 @@ function Invoke-Maintenance {
         $diskBefore = @(Get-DiskUsage)
 
         foreach ($step in $StepDefinitions) {
-            $skip = (Get-Variable -Name $step.Skip -ValueOnly).IsPresent
+            $skip = Test-StepSwitchedOff $step
+            # The step that is off unless it is asked for is no part of a run that did not
+            # ask for it: it is not listed as skipped either
+            if ($skip -and $step.On) { continue }
             Invoke-Step -Name $step.Name -Action $step.Action -Platform $Platform -Skip $skip
         }
 
@@ -13038,7 +13278,7 @@ $WindowCleanupXaml = @'
 $WindowXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Win-Maint" Width="1080" Height="940" MinWidth="900" MinHeight="640"
+        Title="Win-Maint" Width="1080" Height="1000" MinWidth="900" MinHeight="640"
         WindowStartupLocation="CenterScreen" Background="#FF15171C" Foreground="#FFE6E8EB"
         FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True">
   <Window.TaskbarItemInfo>
@@ -13328,7 +13568,8 @@ function Set-GuiStep {
     $icon.FontWeight = if ($Status -eq 'Warning') { [Windows.FontWeights]::Bold } else { [Windows.FontWeights]::Normal }
     $noteBox = $Gui.Ui['note' + $step.Key]
     $noteBox.Text = if ($Note) { $Note } else { $step.About }
-    $noteBox.Foreground = if ($Status -in 'Warning', 'Failed') { $Gui.Brushes[$look[1]] } else { $Gui.Brushes['DarkGray'] }
+    # The line under the name of the red step stays red while it says what the step does
+    $noteBox.Foreground = if ($Status -in 'Warning', 'Failed') { $Gui.Brushes[$look[1]] } elseif ($step.Danger -and -not $Note) { $Gui.Brushes['Red'] } else { $Gui.Brushes['DarkGray'] }
 }
 
 function Set-GuiOverall {
@@ -13684,10 +13925,12 @@ function Start-GuiRun {
     foreach ($step in $StepDefinitions) {
         if ($u['chk' + $step.Key].IsChecked) {
             $s.TotalSteps++
+            # The step that is off unless it is asked for is turned on by its switch
+            if ($step.On) { $arguments += '-' + $step.On }
             Set-GuiStep -Name $step.Name -Status Pending
         }
         else {
-            $arguments += '-' + $step.Skip
+            if ($step.Skip) { $arguments += '-' + $step.Skip }
             Set-GuiStep -Name $step.Name -Status Skipped -Note 'Not selected'
         }
     }
@@ -13790,6 +14033,9 @@ function Complete-GuiRun {
     $u.btnStart.IsEnabled = $true
     $u.btnStart.Content = 'Run again'
     Set-GuiOptionsEnabled $true
+    # A run that was no preview has deleted the earlier logs: the box of the red step is
+    # asked anew for the next run, which would otherwise delete the logs of this one
+    if (-not $s.Preview) { $u.chkOldLogs.IsChecked = $false }
     foreach ($step in $StepDefinitions) {
         # A step still marked as running did not finish
         if ($u['ico' + $step.Key].Text -eq [string][char]0x25B6) {
@@ -13932,7 +14178,7 @@ function Show-MaintenanceWindow {
     $WhatIfPreference = $false
 
     $rows = foreach ($step in $StepDefinitions) {
-        $WindowStepXaml.Replace('@KEY@', $step.Key).Replace('@NAME@', [Security.SecurityElement]::Escape($step.Name)).Replace('@ABOUT@', [Security.SecurityElement]::Escape($step.About))
+        Get-StepRowXaml -Step $step -Template $WindowStepXaml
         if ($step.Key -eq 'Volume') { $WindowVolumeXaml }
         if ($step.Key -eq 'Cleanup') { $WindowCleanupXaml }
         if ($step.Key -eq 'Update') { $WindowUpdateXaml }
@@ -13993,7 +14239,7 @@ function Show-MaintenanceWindow {
     $ui.txtEdition.Text = (@('{0} ({1})' -f $Platform.EditionID, $Platform.InstallationType) + @($Platform.Variants)) -join ', '
 
     # Options start as the command line had them
-    foreach ($step in $StepDefinitions) { $ui['chk' + $step.Key].IsChecked = -not (Get-Variable -Name $step.Skip -ValueOnly).IsPresent }
+    foreach ($step in $StepDefinitions) { $ui['chk' + $step.Key].IsChecked = -not (Test-StepSwitchedOff $step) }
     $ui.chkBootCheck.IsChecked = -not $SkipBootCheck
     $ui.chkEventLogs.IsChecked = -not $SkipEventLogs
     $ui.chkShadow.IsChecked = [bool]$DeleteShadowCopies -and -not $SkipShadowCopies
@@ -14024,6 +14270,26 @@ function Show-MaintenanceWindow {
         Sync-GuiStepOption
     }
     foreach ($name in @($ui.Keys | Where-Object { $_ -like 'chk*' })) { $ui[$name].Add_Click($hold) }
+    # The box of the red step, "Delete all earlier logs", is ticked from the start only when
+    # the command line asked for it. A click that ticks it is answered with what a tick
+    # means before it stays ticked, and Cancel takes the tick back. The countdown to the start is paused by then (the line above), and the countdown
+    # to a restart waits while Asking is set.
+    $ui.chkOldLogs.Add_Click({
+            $box = $Gui.Ui.chkOldLogs
+            if (-not $box.IsChecked) { return }
+            $state = $Gui.State
+            $answer = 'Cancel'
+            $state.Asking = $true
+            try {
+                $found = Get-OldLogEntry
+                $text = Get-OldLogWarning -Folder $found.Root -Count $found.Runs -Bytes $found.Bytes
+                $answer = [Windows.MessageBox]::Show($Gui.Window, $text, 'Win-Maint', 'OKCancel', 'Warning', 'Cancel')
+            }
+            catch { Add-GuiLogLine -Text ('The question about the earlier logs could not be shown: {0}' -f $_.Exception.Message) -Color Red }
+            finally { $state.Asking = $false }
+            # Without a clear yes the box does not stay ticked
+            if ([string]$answer -ne 'OK') { $box.IsChecked = $false }
+        })
 
     $ui.btnStart.Add_Click({
             try {

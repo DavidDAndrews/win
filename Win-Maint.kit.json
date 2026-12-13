@@ -1,13 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.12.5",
+  "version": "2026.12.12.6",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1025213, "sha256": "fc8e63e226bf0a9e0e3970430b36ceba296a19cc0124fee9cf43f68ae43de3c5" }
+    { "name": "Win-Maint.ps1", "size": 1041839, "sha256": "d1eae585f835af174bcb75fc421cbc0b69ead2b6617cbb35a8e04cdcacd88ffc" }
   ],
   "notes": [
-    "Eight more kinds of event have a built-in description, among them the firewall's 2042 and exploit protection's 10.",
-    "Four of them count as usually harmless, so they leave the figures to look at without an AI lookup.",
-    "The events that name what slowed a start or a shutdown (101 to 103, 109, 201 to 203) share the description of 100 and 200."
+    "A new first step in red, \"Delete all earlier logs\": off unless you tick it, or give -DeleteOldLogs.",
+    "It removes the reports, saved event logs and DISM and CBS logs of every earlier run from the Win-Maint folder.",
+    "Ticking it shows what that means first, with how many runs and how much; Cancel takes the tick back.",
+    "The next reports still count from the last clearing of the event logs: its time is kept when the logs go."
   ],
-  "signature": "ciKJX6/LsPjX6RrGMBzXdtY/y0pbFz6yfy4jWOp01qRwd1J+WZ+EG3H17PE3qjrc7FyqLesA6sd1h/8MGathmz5To/xiyfj5/vadQLIeF6vvKdvhix6n7Bu2nJ/6ZjfGibSdAMU2CmJEwowX9dV3V9U0mbcqVbcXDGSf/xUobPIhUt0oow+9SlQqFRupJR30qqMk8wqoIhDM8lNqmwjeYkp1XObM7nuH9fTC8WGnEPHBuxA9pXt9ffR0RQq2Nn0N31B6DyXavpDRrIRpJp+KrDQVjPmWOW/b9SRDmOGbmDy/JFIdYM7XTi1X0TmXODAN3aGBkUMMcYvrnueYyP+1zEmkCX8RpLBTMKtPNDXJ5GaInlNnnI54mVNEM8XS0p8kVJyhM1+Xtor0fvwZ+4pR647WE2S0/7YH7tAofwe55RiaclknvHmKcXe+HjCnAJFZkkXzznD23Nt41D7piG/iggUySzMl5ZmGDxfBmAD/5EkZ1cMAMdYLet/ROv2nRypf"
+  "signature": "EuDSuqbJkse0pz54YfoEewpvyjtnDfqZnw+qt7exKeoPZ5NWP79Z6G7xm6J31HcL59RLuM7jQL26ozs9fiDco/Nr2pNccBRB+Qr3JSMGds+5nIzXuifZlnfvXajkMysGdvPyM/dBsPcYcLzTZeiJcOVC31cVrf/eYh1SXwWbn4YuWPRmS2ycDYmkbSS/mP9f+ECiiB7WXGUpSg8BOtZCZRSTAev1ub1uEdokEHc+BV1sOEZIOGOxwZh26c0yaHOuw0ReIGi6PQvcFgu8sLbVay/CtptablZeL8a85iJg4ljGjE14QJPPQ0HOSXrTJ90sJZHejc5Z2i09oOEdEl9Fa4awc8wVxW5Upm+nnHR8ATUZJYFMj/x9xu5TnnNvg+YoBm8JND4B73+kaf/CVBnkO2HjtzImYLj5DFsD5sKCZAlCUcM3FBqy5veP0VwT51C2zH9WedkerwF/V65X9yxq/jYja4UlJroSteA5P9QI1EmCEp/R+84okeycKGanXymh"
 }
