@@ -1,5 +1,4 @@
-2026.12.12.4
-- The report counts the usually harmless events apart: Critical, Errors and Warnings are the events to look at.
-- A new figure, Usually harmless, adds up the rest; the list shows them last and in grey, and its Show box picks either part.
-- The bars of the sources and the logs draw the usually harmless events in grey.
-- The Report step says how many kinds of event are to look at.
+2026.12.12.5
+- Eight more kinds of event have a built-in description, among them the firewall's 2042 and exploit protection's 10.
+- Four of them count as usually harmless, so they leave the figures to look at without an AI lookup.
+- The events that name what slowed a start or a shutdown (101 to 103, 109, 201 to 203) share the description of 100 and 200.

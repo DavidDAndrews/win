@@ -267,8 +267,8 @@ at the next sign-in instead (`-NoReportOpen` turns both off).
   `-ReportAllEvents` lists the events of all of them again. What Windows wrote about Win-Maint itself is left out: PowerShell's record of the
   script's text and commands and of the Windows modules it loads, and what a run asked WMI
   that the machine has no answer for.
-  More than 300 events (by source and ID) that are common on Windows machines have a
-  description, 123 of them in all, built into the script so that they are there offline: what
+  More than 340 events (by source and ID) that are common on Windows machines have a
+  description, 131 of them in all, built into the script so that they are there offline: what
   the event means, the technical detail, recommendations and what to do. Every other event gets the general description, with the
   commands to read that event on the machine, and the Ask AI row. With an API key stored, an
   AI provider describes the events as well, when the report is written (below). The list can be

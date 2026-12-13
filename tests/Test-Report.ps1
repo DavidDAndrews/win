@@ -192,6 +192,19 @@ Test-That 'an id list in a key is one key per id' ((ConvertFrom-ReportGuide "@ E
 Test-Equal 'event guide by short provider name' 'e:microsoft-windows-kernel-power:41' (Get-EventGuide $guides 'Kernel-Power' 41).Key
 Test-Equal 'event guide by full provider name' 'e:microsoft-windows-kernel-power:41' (Get-EventGuide $guides 'Microsoft-Windows-Kernel-Power' 41).Key
 Test-That 'no guide for an unknown event' ($null -eq (Get-EventGuide $guides 'Nobody' 1))
+# The guides of 2026.12.12.5, by the names Windows writes: which are there, and which count as harmless
+$expected = [ordered]@{
+    'Microsoft-Windows-Windows Firewall With Advanced Security|2042' = 'benign'; 'Microsoft-Windows-Security-Mitigations|10' = 'benign'; 'Microsoft-Windows-Security-Mitigations|9' = 'benign'
+    'Microsoft-Windows-User Device Registration|360' = 'benign'; 'Microsoft-Windows-User Device Registration|362' = 'benign'; 'Microsoft-Windows-StateRepository|100' = 'benign'
+    'Microsoft-Windows-AAD|1098' = ''; 'Microsoft-Windows-CodeIntegrity|3033' = ''; 'Microsoft-Windows-CodeIntegrity|3063' = ''; 'Application Popup|1060' = ''; 'Microsoft-Windows-Kernel-Boot|124' = ''
+}
+foreach ($name in $expected.Keys) {
+    $found = Get-EventGuide $guides $name.Split('|')[0] ([int]$name.Split('|')[1])
+    Test-That ('guide for {0}: there, and {1}' -f $name, $(if ($expected[$name]) { 'usually harmless' } else { 'one to look at' })) ($null -ne $found -and [string]$found.Flag -eq $expected[$name])
+}
+$slow = Get-EventGuide $guides 'Microsoft-Windows-Diagnostics-Performance' 100
+Test-Equal 'guide: what slowed a start or a shutdown shares the guide of events 100 and 200' '' (@(101, 102, 103, 109, 200, 201, 202, 203 | Where-Object { (Get-EventGuide $guides 'Microsoft-Windows-Diagnostics-Performance' $_).Title -ne $slow.Title }) -join ', ')
+Test-That 'guide: an event of that source without a guide has none' ($null -eq (Get-EventGuide $guides 'Microsoft-Windows-Diagnostics-Performance' 300))
 $parsed = ConvertFrom-ReportGuide "@ E:Foo:9 | | A title here`nPlain words.`n= Technical ``code`` words.`n= More of them.`n+ First advice.`n+ Second advice.`n- Do it`n> PS Get-Thing"
 Test-Equal 'guide lines: technical paragraphs' 2 @($parsed['e:foo:9'].Detail).Count
 Test-Equal 'guide lines: recommendations' 2 @($parsed['e:foo:9'].Advice).Count
