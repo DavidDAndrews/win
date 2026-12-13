@@ -449,7 +449,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.12.7'
+$ScriptVersion = '2026.12.13.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -13468,17 +13468,27 @@ $WindowXaml = @'
         <ColumnDefinition Width="340"/>
         <ColumnDefinition Width="*"/>
       </Grid.ColumnDefinitions>
-      <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,0,16,0">
-        <StackPanel x:Name="pnlOptions">
-          <TextBlock Style="{StaticResource Caption}" Text="STEPS"/>
+      <!-- The steps scroll when they need more room than there is (long notes after a run, a
+           small screen); the three boxes under them have a place of their own and stay in sight -->
+      <Grid Margin="0,0,16,0">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <ScrollViewer x:Name="scrSteps" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="pnlOptions">
+            <TextBlock Style="{StaticResource Caption}" Text="STEPS"/>
 @STEPS@
+          </StackPanel>
+        </ScrollViewer>
+        <StackPanel x:Name="pnlRun" Grid.Row="1">
           <Border Height="1" Background="#FF2B3039" Margin="0,2,0,14"/>
           <CheckBox x:Name="chkRestart" Content="Restart when finished" IsChecked="True" Margin="0,0,0,8"/>
           <CheckBox x:Name="chkPreview" Content="Preview only (change nothing)" Margin="0,0,0,8"/>
           <CheckBox x:Name="chkOpenReport" Content="Open the report when done" IsChecked="True" Margin="0,0,0,8"
                     ToolTip="Shows the run's report in the browser when the run ends. If the machine restarts first, the report opens at the next sign-in."/>
         </StackPanel>
-      </ScrollViewer>
+      </Grid>
       <Border Grid.Column="1" Background="#FF0E1014" CornerRadius="6" Padding="4">
         <RichTextBox x:Name="rtbLog" IsReadOnly="True" Background="Transparent" Foreground="#FFC8CCD4"
                      BorderThickness="0" FontFamily="Consolas" FontSize="12.5" Padding="6"
@@ -13608,6 +13618,8 @@ function Set-GuiStep {
     $noteBox.Text = if ($Note) { $Note } else { $step.About }
     # The line under the name of the red step stays red while it says what the step does
     $noteBox.Foreground = if ($Status -in 'Warning', 'Failed') { $Gui.Brushes[$look[1]] } elseif ($step.Danger -and -not $Note) { $Gui.Brushes['Red'] } else { $Gui.Brushes['DarkGray'] }
+    # Where the list has to scroll, it shows the step that is running
+    if ($Status -eq 'Running' -and $icon.Parent) { $icon.Parent.BringIntoView() }
 }
 
 function Set-GuiOverall {

@@ -1080,6 +1080,19 @@ Test-Equal 'window: its name and the line under it are in red letters' 'Delete a
 $other = $rowDoc.SelectSingleNode('//*[@x:Name="chkCleanup"]', $names)
 Test-That 'window: another step starts ticked and has no red' ($other.GetAttribute('IsChecked') -eq 'True' -and @($other.ParentNode.SelectNodes('.//*[@Foreground]')).Count -eq 0)
 Test-That 'window: the steps are put into the window by their rows' ($WindowXaml -match '@STEPS@' -and $WindowXaml -notmatch 'chkOldLogs')
+# The three boxes under the steps are not in the list that scrolls: long notes after a run, or a
+# small screen, must not push them out of sight
+$frame = New-Object Xml.XmlDocument
+$frame.LoadXml($WindowXaml.Replace('@STEPS@', '<Marker xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"/>'))
+$frameNames = New-Object Xml.XmlNamespaceManager($frame.NameTable)
+$frameNames.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+$scrolling = { param($node) $found = $false; for ($up = $node.ParentNode; $up; $up = $up.ParentNode) { if ($up.LocalName -eq 'ScrollViewer') { $found = $true } }; $found }
+$stepList = $frame.SelectSingleNode('//*[local-name()="Marker"]')
+Test-That 'window: the steps are in a list that scrolls' ($null -ne $stepList -and (& $scrolling $stepList))
+$fixed = @('chkRestart', 'chkPreview', 'chkOpenReport' | ForEach-Object { $frame.SelectSingleNode(('//*[@x:Name="{0}"]' -f $_), $frameNames) })
+Test-Equal 'window: the boxes Restart, Preview and Open the report are there, and none of them in the list that scrolls' '3|0' ('{0}|{1}' -f @($fixed | Where-Object { $_ -and $_.LocalName -eq 'CheckBox' }).Count, @($fixed | Where-Object { $_ -and (& $scrolling $_) }).Count)
+$frameRows = @($stepList.ParentNode.ParentNode.ParentNode.SelectNodes('*[local-name()="Grid.RowDefinitions"]/*') | ForEach-Object { $_.GetAttribute('Height') })
+Test-Equal 'window: the list takes the room that is left, the boxes what they need' '*|Auto' ($frameRows -join '|')
 # What Windows wrote about Win-Maint itself is not the machine's news
 $block = @('1', '4', 'function x { }', '520ff929-6bd1-4289-934e-760e33985891', 'C:\Win-Maint\Win-Maint.ps1')
 Test-That 'own event: the record of this script''s text' (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value $block -Script 'win-maint.ps1' -ProcessId 4321)
