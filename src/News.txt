@@ -1,4 +1,5 @@
-2026.12.12.5
-- Eight more kinds of event have a built-in description, among them the firewall's 2042 and exploit protection's 10.
-- Four of them count as usually harmless, so they leave the figures to look at without an AI lookup.
-- The events that name what slowed a start or a shutdown (101 to 103, 109, 201 to 203) share the description of 100 and 200.
+2026.12.12.6
+- A new first step in red, "Delete all earlier logs": off unless you tick it, or give -DeleteOldLogs.
+- It removes the reports, saved event logs and DISM and CBS logs of every earlier run from the Win-Maint folder.
+- Ticking it shows what that means first, with how many runs and how much; Cancel takes the tick back.
+- The next reports still count from the last clearing of the event logs: its time is kept when the logs go.

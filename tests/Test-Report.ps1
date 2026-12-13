@@ -34,13 +34,13 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-AiProvider', 'Test-AiEndpoint', 'Test-AiWorkspace', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
     'ConvertTo-AiPlainText', 'ConvertFrom-AiAnswer', 'Get-AiCacheKey', 'Get-AiGroupKey', 'ConvertTo-AiGuide', 'Get-AiModelRequest', 'ConvertFrom-AiModelList',
     'Get-AiSummaryText', 'Get-ReportScrubName', 'Get-ReportSystemText', 'Get-ReportOptionText', 'ConvertTo-OptionSafeText',
-    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent', 'Test-EventHarmless', 'Get-EventSplit'
+    'Get-EventHistoryPlan', 'Get-EventHistoryLead', 'Test-OwnEvent', 'Test-EventHarmless', 'Get-EventSplit', 'Get-ClearingNote', 'Get-OldLogWarning', 'Test-StepOff', 'Get-StepRowXaml'
 $source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $source[$f.Name] = $f.Extent.Text }
 }
 foreach ($name in '$UpdateErrorKinds', '$ReportCatalogText', '$ReportGuideText', '$ReportGroups', '$ReportToneText', '$ReportAssistants', '$ReportShells', '$ReportIcons', '$ReportStyle', '$ReportStyleDark', '$ReportScriptText',
-    '$AiProviders', '$AiAnthropicVersion', '$AiFallbackModels', '$AiSystemText', '$AiAnswerSchema') {
+    '$AiProviders', '$AiAnthropicVersion', '$AiFallbackModels', '$AiSystemText', '$AiAnswerSchema', '$WindowXaml', '$WindowStepXaml', '$StepDefinitions') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -1013,6 +1013,59 @@ Test-That 'events: the lead says since when' ((Get-EventHistoryLead @{ Since = $
 Test-That 'events: the lead of a run that cleared the logs itself' ((Get-EventHistoryLead @{ Since = $t3; Own = $true }) -match 'since 2026-12-12 01:15, when this run cleared the event logs' -and (Get-EventHistoryLead @{ Since = $t3; Own = $true }) -notmatch 'what this run archived')
 Test-That 'events: the lead of a report with every archive' ((Get-EventHistoryLead @{ All = $true }) -match 'every archive Win-Maint keeps')
 Test-That 'events: the lead without a clearing' ((Get-EventHistoryLead @{}) -match 'from the live event logs and from archives Windows made itself' -and (Get-EventHistoryLead $null) -notmatch 'since')
+# The logs of earlier runs (-DeleteOldLogs, the window's red box): what is kept of them when they go
+$show = { param($kept) if ($null -eq $kept) { 'nothing' } else { '{0}|{1}|{2}' -f $kept.Run, $(if ($kept.Time) { ([datetime]$kept.Time).ToString('yyyy-MM-dd HH:mm:ss') } else { '' }), (@($kept.Process) -join ',') } }
+$runs = @(
+    [pscustomobject]@{ Name = '2026-11-20_0930'; Process = @(11, 12) }
+    [pscustomobject]@{ Name = '2026-12-12_0115'; Process = @(21, 22) }
+    [pscustomobject]@{ Name = '2026-12-12_0547'; Process = @(31) }
+)
+Test-Equal 'old logs: the note keeps the newest clearing and the processes of the runs since' '2026-12-12_0115|2026-12-12 01:15:40|21,22,31' (& $show (Get-ClearingNote -Archive $archives -Run $runs))
+$earlier = @{ Run = '2026-12-12_1623'; Time = [datetime]'2026-12-12 16:23:02'; Process = @(41, 42) }
+$later = @([pscustomobject]@{ Name = '2026-12-12_1810'; Process = @(51) }, [pscustomobject]@{ Name = '2026-12-12_0547'; Process = @(31) })
+Test-Equal 'old logs: a note that is newer than every archive stays, with its processes and those of the runs after it' '2026-12-12_1623|2026-12-12 16:23:02|41,42,51' (& $show (Get-ClearingNote -Archive $archives -Run $later -Note $earlier))
+$newer = @([pscustomobject]@{ Name = '2026-12-13_0900'; Time = [datetime]'2026-12-13 09:00:30' })
+Test-Equal 'old logs: a clearing after the note takes its place, and the note''s processes go' '2026-12-13_0900|2026-12-13 09:00:30|61' (& $show (Get-ClearingNote -Archive $newer -Run @([pscustomobject]@{ Name = '2026-12-13_0900'; Process = @(61) }) -Note $earlier))
+Test-Equal 'old logs: no clearing known, so every process noted is kept, once' '||71,72' (& $show (Get-ClearingNote -Run @([pscustomobject]@{ Name = '2026-12-01_0800'; Process = @(71, 71, 0, 72) })))
+Test-Equal 'old logs: nothing to keep' 'nothing' (& $show (Get-ClearingNote))
+$many = @([pscustomobject]@{ Name = '2026-12-01_0800'; Process = @(1..450) })
+Test-Equal 'old logs: no more than the newest 400 processes' '400 from 51' ('{0} from {1}' -f @((Get-ClearingNote -Run $many).Process).Count, @((Get-ClearingNote -Run $many).Process)[0])
+# The report after such a deletion still counts from the clearing whose archive is gone
+$planText = { param($it) '{0}|{1}|{2}|{3}|{4}' -f $(if ($it.Since) { ([datetime]$it.Since).ToString('yyyy-MM-dd HH:mm:ss') } else { '' }), $it.SinceRun, $it.Left, $it.Own, $it.Noted }
+Test-Equal 'old logs: with no archive left the report counts from the clearing in the note' '2026-12-12 16:23:02|2026-12-12_1623|0|False|True' (& $planText (Get-EventHistoryPlan -Archive @() -Current '2026-12-13_1000' -Note $earlier))
+Test-Equal 'old logs: the note counts when it is newer than the archives that are there' '2026-12-12 16:23:02|2026-12-12_1623|3|False|True' (& $planText (Get-EventHistoryPlan -Archive $archives -Current '2026-12-13_1000' -Note $earlier))
+Test-Equal 'old logs: a clearing by this run counts before an older note' '2026-12-13 10:00:20|2026-12-13_1000|1|True|False' (& $planText (Get-EventHistoryPlan -Archive @([pscustomobject]@{ Name = '2026-12-13_1000'; Time = [datetime]'2026-12-13 10:00:20' }) -Current '2026-12-13_1000' -Note $earlier))
+Test-Equal 'old logs: -ReportAllEvents counts everything, note or not' '||0|False|False' (& $planText (Get-EventHistoryPlan -Archive @() -Current '2026-12-13_1000' -All -Note $earlier))
+Test-Equal 'old logs: a note without a time changes nothing' '||0|False|False' (& $planText (Get-EventHistoryPlan -Archive @() -Current '2026-12-13_1000' -Note @{ Run = ''; Time = $null; Process = @(5) }))
+Test-That 'old logs: the lead says that the logs of that run are gone' ((Get-EventHistoryLead @{ Since = $t3; Noted = $true }) -match 'since 2026-12-12 01:15, when Win-Maint last cleared the event logs' -and (Get-EventHistoryLead @{ Since = $t3; Noted = $true }) -match 'the logs of that run have been deleted since\.$')
+# What the window says when the red box is ticked
+$said = Get-OldLogWarning -Folder 'C:\Win-Maint\Logs' -Count 6 -Bytes 188MB
+Test-That 'old logs: the warning says what a tick means' ($said -match '^Ticking this box means that Win-Maint removes all the logs of all its earlier runs' -and $said -match 'C:\\Win-Maint\\Logs is deleted: their reports, the event logs they saved')
+Test-That 'old logs: the warning says how much is there, and that it cannot be undone' ($said -match 'There are 6 earlier run\(s\) there now, 188[.,]0 MB\. They cannot be brought back\. The log and the report of this run are kept\.')
+Test-That 'old logs: the warning says what a preview does and what the buttons do' ($said -match 'A preview deletes nothing' -and $said -match 'OK keeps the box ticked\. Cancel takes the tick away\.$')
+Test-That 'old logs: the warning without earlier runs' ((Get-OldLogWarning -Folder 'C:\Win-Maint\Logs') -match 'There are no earlier runs there now\.')
+# The step that deletes them: the first of the steps, off unless it is asked for, in red in the window
+$first = $StepDefinitions[0]
+Test-Equal 'old logs: the first step is the one that deletes the earlier logs' 'OldLogs|Delete all earlier logs|DeleteOldLogs|True|' ('{0}|{1}|{2}|{3}|{4}' -f $first.Key, $first.Name, $first.On, $first.Danger, $first.Skip)
+Test-That 'old logs: the line under its name says that all logs in the Win-Maint folder go' ($first.About -match 'ALL logs of earlier runs in the Win-Maint folder' -and $first.About -match 'Cannot be undone')
+Test-Equal 'old logs: no other step is off unless asked for, or red' 0 @($StepDefinitions | Select-Object -Skip 1 | Where-Object { $_.On -or $_.Danger -or -not $_.Skip }).Count
+Test-Equal 'steps: seven, each with its key, name, line and action' 7 @($StepDefinitions | Where-Object { $_.Key -and $_.Name -and $_.About -and $_.Action }).Count
+Test-That 'steps: the step that is off unless asked for is off without its switch' ((Test-StepOff -Step $first) -and (Test-StepOff -Step $first -Given 'SkipCleanup', 'NoRestart'))
+Test-That 'steps: and on with it' (-not (Test-StepOff -Step $first -Given 'NoRestart', 'DeleteOldLogs'))
+$cleanup = $StepDefinitions | Where-Object { $_.Key -eq 'Cleanup' }
+Test-That 'steps: another step is on unless its skip switch is given' (-not (Test-StepOff -Step $cleanup) -and -not (Test-StepOff -Step $cleanup -Given 'DeleteOldLogs') -and (Test-StepOff -Step $cleanup -Given 'SkipCleanup'))
+# Its row in the window
+$rowDoc = New-Object Xml.XmlDocument
+$rowDoc.LoadXml(('<root xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">' + (Get-StepRowXaml -Step $first -Template $WindowStepXaml) + (Get-StepRowXaml -Step $cleanup -Template $WindowStepXaml) + '</root>'))
+$names = New-Object Xml.XmlNamespaceManager($rowDoc.NameTable)
+$names.AddNamespace('x', 'http://schemas.microsoft.com/winfx/2006/xaml')
+$box = $rowDoc.SelectSingleNode('//*[@x:Name="chkOldLogs"]', $names)
+Test-That 'window: the box of the step that deletes the earlier logs is unticked' ($null -ne $box -and $box.LocalName -eq 'CheckBox' -and $box.GetAttribute('IsChecked') -eq 'False')
+$texts = @($box.ParentNode.SelectNodes('.//*[local-name()="TextBlock"][@Text]') | Where-Object { $_.GetAttribute('Text') -ne '&#x25CB;' -and $_.GetAttribute('Style') -notmatch 'Glyph' })
+Test-Equal 'window: its name and the line under it are in red letters' 'Delete all earlier logs=#FFFF6B68; Deletes ALL logs of earlier runs in the Win-Maint folder. Cannot be undone.=#FFFF6B68' ((@($texts | ForEach-Object { '{0}={1}' -f $_.GetAttribute('Text'), $_.GetAttribute('Foreground') })) -join '; ')
+$other = $rowDoc.SelectSingleNode('//*[@x:Name="chkCleanup"]', $names)
+Test-That 'window: another step starts ticked and has no red' ($other.GetAttribute('IsChecked') -eq 'True' -and @($other.ParentNode.SelectNodes('.//*[@Foreground]')).Count -eq 0)
+Test-That 'window: the steps are put into the window by their rows' ($WindowXaml -match '@STEPS@' -and $WindowXaml -notmatch 'chkOldLogs')
 # What Windows wrote about Win-Maint itself is not the machine's news
 $block = @('1', '4', 'function x { }', '520ff929-6bd1-4289-934e-760e33985891', 'C:\Win-Maint\Win-Maint.ps1')
 Test-That 'own event: the record of this script''s text' (Test-OwnEvent -Provider 'Microsoft-Windows-PowerShell' -Id 4104 -Value $block -Script 'win-maint.ps1' -ProcessId 4321)

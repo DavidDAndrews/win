@@ -147,6 +147,14 @@ not replaced. A Win-Maint that the launcher has just installed or checked does n
 - **Open the report when done** shows the run's report in the browser when the run ends. If the
   machine restarts first, the report opens at the next sign-in instead. **Open report** shows
   the report of this run, or of the last run before it, at any time.
+- **Delete all earlier logs**, the first step, in red and unticked: it is the one step that
+  is off unless you tick it. It removes everything Win-Maint kept of its earlier runs in the
+  work folder's `Logs` folder (their reports, the event logs they saved before they cleared
+  them, their DISM and CBS logs), for a clean start without that history. A tick is answered
+  with a warning that says so, how many runs and how much are there, and that they cannot be
+  brought back; **Cancel** takes the tick away. The log and the report of the run itself are
+  kept, a preview only says what would be deleted, and after a run the box is unticked again.
+  On the command line it is `-DeleteOldLogs`.
 - **Describe events with AI**, under the Report step, has an AI provider describe the events the
   report lists. It can be ticked once a key is stored: **AI key** beside it opens a dialog to
   choose the provider, type its API key, test it and store it (see "Event descriptions from an
@@ -166,6 +174,10 @@ not replaced. A Win-Maint that the launcher has just installed or checked does n
 
 A step that fails doesn't stop the run; the summary and the report show it. `-WhatIf` works for
 every step.
+
+The first step in the window, **Delete all earlier logs**, is not in this list because it is
+off unless it is asked for (`-DeleteOldLogs`, or its tick box): it then runs before the others
+and deletes the logs of all earlier runs from the work folder's `Logs` folder.
 
 ### The disk check at restart
 
@@ -432,6 +444,9 @@ Everything is under the work folder, `C:\Win-Maint` unless `-WorkFolder` says ot
 - The repair image, with a `.source.json` record of where it came from and its hash.
 - `ai-cache.jsonl`, when an AI provider describes the events: its answers, kept for 90 days.
   The API key is not in the work folder: it is in `%ProgramData%\Win-Maint\ai.json`.
+- `last-clearing.json`, after a run with `-DeleteOldLogs`: when the event logs were last
+  cleared and which processes the runs since then had. The earlier logs are gone by then, and
+  the next reports still count the events from that clearing on.
 - `pending-undo.jsonl`, only while a step has something to put back (a mounted ISO, the repair
   source policy on WSUS machines, stopped update services). If a run is cut off, the next run, or
   the window after Stop, puts those back.
