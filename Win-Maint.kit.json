@@ -1,12 +1,12 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.12.7",
+  "version": "2026.12.13.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1043974, "sha256": "7d0669d36d3db5caab61b01879674926ca935cb32fb54c942004bab994d5bfb1" }
+    { "name": "Win-Maint.ps1", "size": 1044600, "sha256": "e53512f31c1c0096080aac9015cf43deef07d2e9e05e01d17c2a0056fd2792b6" }
   ],
   "notes": [
-    "Delete all earlier logs: when a log is held open and stays, the run now says how much really went, not what was there.",
-    "The step's warning names what was left, with its size, and the summary says how many could not be deleted."
+    "The boxes Restart, Preview and Open the report stay in sight: long notes after a run, or a small screen, no longer push them out.",
+    "Where the list of steps has to scroll, it shows the step that is running."
   ],
-  "signature": "ebUP3ALmxdp+JIpuyOzfIVMeASSzPu0lPxRMQqGK0oYIF7HAV3Z+AFhvj1ZZ3ng/ww5rIfR/TMD0+3bXcqUAtwsS9SdizoVAR9MetK8GK1eCcTfPe0PdYtRwxY9j9Qhs1St4NVXUazXsPgtfeQgXcM6bmLLDqN8/jpFNSrvJ+3qVT04R9vc19cfYzAoFOVmI6FGoSRSYRdGTq8kepxIqKNzNnqCIpZy8YVx2OxvIv1yP8zzkd0U11WgrZsvywy6+QiKbDTMTRYUhRj9d1VIqyi0HRFg0IrUlY8mPD73zMyFQBrHb0o6qeu8o39PgHkwqPkPkckdHQLCrkwAyX3VGPIexFessi2zHvWCYgWIAE4XFs+Ms/wu+6rkAcdDt6qQJYoYpC02l0UkutrHD0bnQgslx76Km6u7yiX1bFn/oBAw33fd7NJkBeHDjIHnYuD0+9XTYCye7namt+SpXHv3FCs6jNB2WEYrMlwPrPwxVM5X9OAJXjBlnnUqql+UGGtRt"
+  "signature": "YjZbxkr8O0ndjPL7KF4bmEBU6HLYjGg3TwKCPE9rHZT0+3/VHxv//yOw9djwfaStU5rPM/YigvFoDS38nhWNFWD3GSre5tSBxXCiSE9ne/8m9OGPCqmq/HqnCIeYkPuvYuM1DU+8m6xMMeQT7G2X3E8+ZPZgXH0v3uZEl08MkP+x7gQAYSnxhnBrPYa5k7+vHSIWGZ4ptzevOXf/67/47mweJYfkl/qG9EG5wYxm2Zsw67ndNbhxsk9ye37HRtnowg5GXnLXYnP1zblwglzawVnC2RBTalOav9LmFIqyKZ4oyDeAhD/M8jqERcAuNaUjZSsMug66W5pzkGLKICHakSxVxBK4sBWBjDN/XHNjzcqsSn/AWU1cz5zNrkpJ/zQNJQJlwWnTBnx+UT8YJqWeS2824hdHAm3NRz8qTf7Ige5qXSTp41KCnttDiQ8Hg1+6nRYtE/9pObeRUWY/TW1Nr82sP9NLgOZkRPzdhK6mDpd47iJSk6Ow5gEfVeGBfkFi"
 }
