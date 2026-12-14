@@ -449,7 +449,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.13.1'
+$ScriptVersion = '2026.12.14.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -3815,7 +3815,7 @@ Status | Status | The drive's working state, such as OK, Degraded or Lost commun
 Layout | Partition style | GPT is the modern layout and is needed to start in UEFI mode. MBR is the old one.
 Firmware | Firmware | The version of the software inside the drive.
 Serial | Serial number | The drive's serial number.
-Temperature | Temperature | The drive's temperature in degrees Celsius, if it reports one. Above 60 is too hot.
+Temperature | Temperature | The drive's temperature in degrees Celsius, if it reports one. Too hot is from 70 for an SSD or NVMe drive and from 60 for a spinning disk.
 Wear | Wear | How much of an SSD's rated life is used up. Close to 100% means replace it.
 Hours | Powered on | How long the drive has been switched on over its whole life.
 Errors | Read / write errors | Errors the drive could not correct. Anything above zero is a warning sign.
@@ -4306,14 +4306,23 @@ The run reported this without a more specific explanation in the report.
 - Use the Ask AI buttons below, or search for the exact message.
 
 @ P:Find.DiskHealth | | A disk reports that it is failing
-Windows or the drive's own self-check (SMART) says the drive is unhealthy, worn out, too hot or making errors it cannot correct. Drives in this state can stop working without further warning.
+Windows or the drive's own self-check (SMART) says the drive is unhealthy, worn out or making errors it cannot correct. Drives in this state can stop working without further warning.
 - Back up everything on the drive now, before anything else.
 - See what each drive reports.
 > PS Get-PhysicalDisk | Format-Table FriendlyName, MediaType, HealthStatus, OperationalStatus, Size -AutoSize
 > PS Get-PhysicalDisk | Get-StorageReliabilityCounter | Format-List DeviceId, Temperature, Wear, PowerOnHours, ReadErrorsTotal, WriteErrorsTotal
 - Look for disk errors in the System log.
 > PS Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'disk', 'Ntfs', 'stornvme', 'storahci' ; Level = 1, 2, 3 } -MaxEvents 20 -ErrorAction SilentlyContinue | Format-Table TimeCreated, ProviderName, Id, Message -Wrap
-- Replace the drive. For a hot drive, check the fans and airflow first.
+- Replace the drive.
+
+@ P:Find.DiskTemp | | A drive is running hot
+The drive reports a temperature at or above the limit this report uses: 70 degrees Celsius for a drive without moving parts (SSD, NVMe) and 60 for a spinning disk. Heat alone does not mean that the drive is failing, and nothing has to be replaced because of it. A drive that stays this hot slows itself down to cool off and wears out sooner, so the cause is worth finding.
+= Many drive makers give 70 degrees Celsius as the top of the working range of an SSD and 60 as that of a hard disk; the drive's own data sheet has the exact figure. A drive whose kind Windows does not name is held to the limit of a spinning disk. The Report step is the last of a run, so after a full run the reading follows the repair, the updates and the cleanup, which keep the system drive busy: it is then near the highest the drive reaches.
+- Read the temperature again when the machine has been idle for a while. `TemperatureMax` is the highest temperature at which the drive says it works normally, where it names one (0 where it does not).
+> PS Get-PhysicalDisk | Get-StorageReliabilityCounter | Format-List DeviceId, Temperature, TemperatureMax, Wear
+- Check the cooling: the fans run, vents and filters are free of dust, nothing blocks the air around the drive, and the room is not too warm. On a server, read the fan speeds and temperatures in its management controller.
+- A drive in a mainboard slot without a heat sink, beside a graphics card or at the warm end of a server runs hotter than the others. A heat sink or more air there is the usual remedy.
+- If this report also lists the same drive as unhealthy, worn or making errors, deal with that first.
 
 @ P:Find.Dirty | | A volume is marked as needing a check
 Windows set the "dirty" mark on the volume, usually after a crash or power loss while files were being written. It wants to check the volume at the next start.
@@ -7846,6 +7855,17 @@ function Get-ProblemGuideKey {
     return 'p:step.other'
 }
 
+function Get-DiskTemperatureLimit {
+    # From which temperature, in degrees Celsius, a drive counts as too hot in the report, and
+    # which kind of drive that limit is for. A drive without moving parts takes more heat than
+    # a spinning disk: 70 against 60. NVMe is flash whatever Windows says about the media, and a
+    # drive whose kind Windows does not name is held to the lower limit. Pure.
+    param([string]$Media, [string]$Bus)
+    if ($Media -in 'SSD', 'SCM' -or $Bus -eq 'NVMe') { return [pscustomobject]@{ Limit = 70; Kind = 'Solid' } }
+    if ($Media -eq 'HDD') { return [pscustomobject]@{ Limit = 60; Kind = 'Spinning' } }
+    return [pscustomobject]@{ Limit = 60; Kind = 'Unknown' }
+}
+
 function Get-MachineFinding {
     # What the collected facts say needs a look, as problems for the report. -Facts is the plain
     # data the Report step gathered (see Get-ReportInventory). Pure.
@@ -7871,9 +7891,18 @@ function Get-MachineFinding {
         if ($disk.Health -and $disk.Health -notin 'Healthy', 'OK') { $why += 'Windows rates its health as {0}' -f $disk.Health; $severity = 'Critical' }
         if ($disk.Predict) { $why += 'its self-check (SMART) predicts a failure'; $severity = 'Critical' }
         if ($null -ne $disk.Wear -and [double]$disk.Wear -ge 90) { $why += '{0}% of its rated life is used up' -f $disk.Wear }
-        if ($null -ne $disk.Temperature -and [double]$disk.Temperature -ge 60) { $why += 'it is {0} degrees Celsius' -f $disk.Temperature }
         if ([double]$disk.ReadErrors + [double]$disk.WriteErrors -gt 0) { $why += '{0} read and {1} write error(s) it could not correct' -f $disk.ReadErrors, $disk.WriteErrors }
         if ($why) { & $add $severity ('Disk "{0}" needs attention' -f $disk.Name) (($why -join '; ') + '.') 'p:find.diskhealth' }
+        # Heat is a problem of its own: a hot drive is not a failing one, and the advice differs.
+        if ($null -ne $disk.Temperature) {
+            $heat = Get-DiskTemperatureLimit -Media ([string]$disk.Media) -Bus ([string]$disk.Bus)
+            if ([double]$disk.Temperature -ge $heat.Limit) {
+                $rule = 'The limit for a spinning disk is {0}.' -f $heat.Limit
+                if ($heat.Kind -eq 'Solid') { $rule = 'The limit for a drive without moving parts (SSD, NVMe) is {0}.' -f $heat.Limit }
+                elseif ($heat.Kind -eq 'Unknown') { $rule = 'Windows does not say what kind of drive it is, so the limit for a spinning disk is used: {0}.' -f $heat.Limit }
+                & $add 'Warning' ('Disk "{0}" is running hot' -f $disk.Name) ('It is {0} degrees Celsius. {1}' -f $disk.Temperature, $rule) 'p:find.disktemp'
+            }
+        }
     }
     if (@($Facts.PendingRestart).Count -gt 0 -and -not $WillRestart) {
         & $add 'Note' 'Windows is waiting for a restart' ('Waiting: {0}.' -f (@($Facts.PendingRestart) -join ', ')) 'p:find.restart'
@@ -9454,6 +9483,7 @@ function Add-InventoryStorage {
             $rows.Add($row)
             $fact = [pscustomobject]@{
                 Name = $row.Model; Health = $(if ($health -in 'Warning', 'Unhealthy') { $health } else { $null }); Predict = $fails
+                Media = $row.Media; Bus = $row.Bus
                 Wear = $wear; Temperature = $temperature; ReadErrors = $readErrors; WriteErrors = $writeErrors
             }
             $diskFacts.Add($fact)
@@ -9477,6 +9507,7 @@ function Add-InventoryStorage {
             $rows.Add($row)
             $fact = [pscustomobject]@{
                 Name = $row.Model; Health = $(if ([string]$drive.Status -in 'Pred Fail', 'Error', 'Degraded') { [string]$drive.Status } else { $null }); Predict = $fails
+                Media = 'Unknown'; Bus = $row.Bus
                 Wear = $null; Temperature = $null; ReadErrors = 0.0; WriteErrors = 0.0
             }
             $diskFacts.Add($fact)

@@ -1,3 +1,3 @@
-2026.12.13.1
-- The boxes Restart, Preview and Open the report stay in sight: long notes after a run, or a small screen, no longer push them out.
-- Where the list of steps has to scroll, it shows the step that is running.
+2026.12.14.1
+- A hot drive is a problem of its own now, with its own advice: heat alone no longer reads as a failing disk to be replaced.
+- Too hot is from 70 degrees Celsius for an SSD or NVMe drive and from 60 for a spinning disk. Before, 60 for every drive.

@@ -28,7 +28,7 @@ $wanted = 'Format-Size', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Conv
     'Get-ReportIcon', 'Get-ReportLabel', 'ConvertFrom-ReportTone', 'Get-ReportTone', 'ConvertFrom-ReportNumber', 'ConvertTo-ReportValueHtml',
     'ConvertTo-ReportFieldHtml', 'ConvertTo-ReportTableHtml', 'ConvertTo-BarListHtml', 'ConvertTo-ReportPanelHtml', 'Get-PieSlice', 'ConvertTo-PieSvg',
     'Get-ChartScale', 'Get-TimelineBucket', 'ConvertTo-TimelineSvg', 'ConvertTo-ColumnSvg', 'ConvertFrom-RunTranscript', 'Get-ProblemGuideKey',
-    'Get-MachineFinding', 'Get-ReportProblem', 'ConvertTo-ReportGuideHtml', 'Get-ReportGlyph', 'ConvertTo-ReportTileHtml', 'ConvertTo-ReportKeyHtml',
+    'Get-DiskTemperatureLimit', 'Get-MachineFinding', 'Get-ReportProblem', 'ConvertTo-ReportGuideHtml', 'Get-ReportGlyph', 'ConvertTo-ReportTileHtml', 'ConvertTo-ReportKeyHtml',
     'ConvertTo-ReportChartHtml', 'ConvertTo-MachineOverviewHtml', 'ConvertTo-ReportHtml', 'Format-FirmwareText', 'Format-Flag', 'ConvertTo-PrefixLength',
     'Get-DeviceProblemText', 'ConvertTo-GuideTextHtml', 'ConvertTo-GuideSectionHtml', 'ConvertTo-ReportGoAttr', 'Get-ReportPartId',
     'Get-AiProvider', 'Test-AiEndpoint', 'Test-AiWorkspace', 'Resolve-AiChoice', 'ConvertTo-AiSafeText', 'Get-AiEventPrompt', 'New-AiRequest', 'ConvertFrom-AiResponse',
@@ -562,7 +562,7 @@ foreach ($case in $keyCases) {
 
 # --- Findings about the machine
 $healthy = @{
-    Volumes = @(@{ Drive = 'C:'; Size = 237GB; Free = 96GB; Dirty = $false }); Disks = @(@{ Name = 'NVMe'; Health = 'Healthy'; Predict = $false; Wear = 3; Temperature = 38; ReadErrors = 0; WriteErrors = 0 })
+    Volumes = @(@{ Drive = 'C:'; Size = 237GB; Free = 96GB; Dirty = $false }); Disks = @(@{ Name = 'NVMe'; Media = 'SSD'; Bus = 'NVMe'; Health = 'Healthy'; Predict = $false; Wear = 3; Temperature = 38; ReadErrors = 0; WriteErrors = 0 })
     PendingRestart = @(); ProblemDevices = @(); DefenderRealtime = $true; SignatureAgeDays = 1; OtherAntivirus = @(); FirewallOff = @(); Activated = $true
     UptimeDays = 2; MemoryPercent = 41; LastUpdateDays = 9; UacOn = $true; Smb1 = $false; AutoLogon = ''; SecureBoot = $true; Firmware = 'UEFI'
     StoppedServices = @(); Portable = $false; BitLockerSystem = $false; TimeSource = 'time.windows.com'
@@ -571,7 +571,8 @@ Test-Equal 'findings: a healthy machine has none' 0 @(Get-MachineFinding -Facts 
 Test-Equal 'findings: no facts, no findings' 0 @(Get-MachineFinding -Facts $null).Count
 $sick = @{
     Volumes = @(@{ Drive = 'C:'; Size = 237GB; Free = 6GB; Dirty = $true }, @{ Drive = 'D:'; Size = 500GB; Free = 40GB; Dirty = $false })
-    Disks = @(@{ Name = 'Old SSD'; Health = 'Warning'; Predict = $true; Wear = 96; Temperature = 64; ReadErrors = 3; WriteErrors = 0 })
+    Disks = @(@{ Name = 'Old SSD'; Media = 'SSD'; Bus = 'SATA'; Health = 'Warning'; Predict = $true; Wear = 96; Temperature = 64; ReadErrors = 3; WriteErrors = 0 },
+        @{ Name = 'Warm HDD'; Media = 'HDD'; Bus = 'SATA'; Health = $null; Predict = $false; Wear = $null; Temperature = 61; ReadErrors = 0; WriteErrors = 0 })
     PendingRestart = @('Windows Update'); ProblemDevices = @(@{ Name = 'Unknown USB device'; Code = 43; Meaning = 'The device reported a problem.' }, @{ Name = 'Disabled thing'; Code = 22; Meaning = 'Disabled' })
     DefenderRealtime = $false; OtherAntivirus = @(); FirewallOff = @('Public'); Activated = $false; ActivationText = 'Notification'
     UptimeDays = 63; MemoryPercent = 94; BatteryHealth = 41; LastUpdateDays = 120; UacOn = $false; Smb1 = $true; AutoLogon = 'kiosk'
@@ -579,7 +580,7 @@ $sick = @{
 }
 $findings = @(Get-MachineFinding -Facts $sick)
 $found = ($findings | ForEach-Object { $_.Guide } | Sort-Object -Unique) -join ' '
-foreach ($key in 'p:find.diskspace', 'p:find.dirty', 'p:find.diskhealth', 'p:find.restart', 'p:find.device', 'p:find.defender', 'p:find.firewall', 'p:find.activation',
+foreach ($key in 'p:find.diskspace', 'p:find.dirty', 'p:find.diskhealth', 'p:find.disktemp', 'p:find.restart', 'p:find.device', 'p:find.defender', 'p:find.firewall', 'p:find.activation',
     'p:find.uptime', 'p:find.memory', 'p:find.battery', 'p:find.updatesold', 'p:find.uac', 'p:find.smb1', 'p:find.autologon', 'p:find.secureboot', 'p:find.services', 'p:find.bitlocker', 'p:find.timesource') {
     Test-That ('findings: {0} is found' -f $key) ($found -match [regex]::Escape($key))
 }
@@ -589,6 +590,47 @@ Test-Equal 'findings: a disabled device is not a problem' 1 @($findings | Where-
 Test-Equal 'findings: a restart that is about to happen is not reported' 0 @(Get-MachineFinding -Facts $sick -WillRestart $true | Where-Object { $_.Guide -in 'p:find.restart', 'p:find.uptime' }).Count
 $other = $sick.Clone(); $other.OtherAntivirus = @('Some Antivirus')
 Test-Equal 'findings: Defender off beside another antivirus is fine' 0 @(Get-MachineFinding -Facts $other | Where-Object { $_.Guide -eq 'p:find.defender' }).Count
+
+# --- A hot drive: from 70 degrees for a drive without moving parts, from 60 for a spinning disk
+$limitCases = @(
+    @('SSD', 'SATA', 70, 'Solid'), @('SSD', 'NVMe', 70, 'Solid'), @('SCM', 'NVMe', 70, 'Solid'), @('Unknown', 'NVMe', 70, 'Solid'), @('', 'NVMe', 70, 'Solid'),
+    @('HDD', 'SATA', 60, 'Spinning'), @('HDD', 'SAS', 60, 'Spinning'), @('Unknown', 'RAID', 60, 'Unknown'), @('Unknown', 'USB', 60, 'Unknown'), @('', '', 60, 'Unknown')
+)
+foreach ($case in $limitCases) {
+    $heatLimit = Get-DiskTemperatureLimit -Media $case[0] -Bus $case[1]
+    Test-Equal ('heat limit: [{0}] on [{1}]' -f $case[0], $case[1]) $case[2] $heatLimit.Limit
+    Test-Equal ('heat limit: [{0}] on [{1}] counts as {2}' -f $case[0], $case[1], $case[3]) $case[3] $heatLimit.Kind
+}
+$heatCases = @(
+    @('a boot card on NVMe at 63', 'Unknown', 'NVMe', 63, ''), @('an SSD at 69', 'SSD', 'SATA', 69, ''), @('an SSD at 70', 'SSD', 'SATA', 70, 'without moving parts \(SSD, NVMe\) is 70\.'),
+    @('an NVMe drive at 84', 'SSD', 'NVMe', 84, 'without moving parts \(SSD, NVMe\) is 70\.'), @('a hard disk at 59', 'HDD', 'SATA', 59, ''), @('a hard disk at 60', 'HDD', 'SATA', 60, 'The limit for a spinning disk is 60\.'),
+    @('a drive of no named kind at 59', 'Unknown', 'USB', 59, ''), @('a drive of no named kind at 63', 'Unknown', 'USB', 63, 'does not say what kind of drive it is, so the limit for a spinning disk is used: 60\.'),
+    @('a drive that reports no temperature', 'SSD', 'NVMe', $null, '')
+)
+foreach ($case in $heatCases) {
+    $heatFacts = $healthy.Clone()
+    $heatFacts.Disks = @(@{ Name = 'Drive'; Media = $case[1]; Bus = $case[2]; Health = $null; Predict = $false; Wear = 3; Temperature = $case[3]; ReadErrors = 0; WriteErrors = 0 })
+    $heatFound = @(Get-MachineFinding -Facts $heatFacts)
+    if (-not $case[4]) { Test-Equal ('hot drive: {0} is no problem' -f $case[0]) 0 $heatFound.Count; continue }
+    Test-Equal ('hot drive: {0} is one problem' -f $case[0]) 1 $heatFound.Count
+    Test-Equal ('hot drive: {0} has the guide for heat' -f $case[0]) 'p:find.disktemp' $heatFound[0].Guide
+    Test-Equal ('hot drive: {0} is a warning' -f $case[0]) 'Warning' $heatFound[0].Severity
+    Test-Equal ('hot drive: {0} has its title' -f $case[0]) 'Disk "Drive" is running hot' $heatFound[0].Title
+    Test-That ('hot drive: {0} names its temperature and the limit' -f $case[0]) (($heatFound[0].Details -join ' ') -match ('^It is {0} degrees Celsius\. .*{1}$' -f $case[3], $case[4])) ($heatFound[0].Details -join ' ')
+}
+$heatFacts = $healthy.Clone()
+$heatFacts.Disks = @(@{ Name = 'Drive'; Media = 'SSD'; Bus = 'NVMe'; Health = 'Warning'; Predict = $false; Wear = 3; Temperature = 75; ReadErrors = 0; WriteErrors = 0 })
+$heatFound = @(Get-MachineFinding -Facts $heatFacts)
+Test-Equal 'hot drive: a failing drive that is hot too is two problems' 'p:find.diskhealth p:find.disktemp' (($heatFound | ForEach-Object { $_.Guide }) -join ' ')
+Test-Equal 'hot drive: the failing part stays critical' 'Critical' ($heatFound | Where-Object { $_.Guide -eq 'p:find.diskhealth' }).Severity
+Test-That 'hot drive: the failing part says nothing about heat' ((($heatFound | Where-Object { $_.Guide -eq 'p:find.diskhealth' }).Details -join ' ') -notmatch 'degrees')
+Test-That 'hot drive: the failing drive of the sick machine is not called hot at 64' (@($findings | Where-Object { $_.Guide -eq 'p:find.disktemp' -and $_.Title -match 'Old SSD' }).Count -eq 0)
+Test-Equal 'hot drive: the hard disk of the sick machine is, at 61' 1 @($findings | Where-Object { $_.Guide -eq 'p:find.disktemp' -and $_.Title -match 'Warm HDD' }).Count
+$heatGuide = $guides['p:find.disktemp']
+Test-That 'hot drive: the guide names both limits' ($heatGuide.Text -match '\b70 degrees Celsius\b' -and $heatGuide.Text -match '\b60 for a spinning disk\b')
+Test-That 'hot drive: the guide does not say to replace the drive' ((@($heatGuide.Text) + @($heatGuide.Steps | ForEach-Object { $_.Text })) -join ' ' -notmatch '(?i)\breplace the drive\b|\bback up\b')
+Test-That 'hot drive: the guide for a failing disk no longer speaks of heat' ((@($guides['p:find.diskhealth'].Text) + @($guides['p:find.diskhealth'].Steps | ForEach-Object { $_.Text })) -join ' ' -notmatch '(?i)\bhot\b')
+Test-That 'hot drive: the column''s description names both limits' ($catalog['Disks'].Fields['Temperature'].Tip -match '\b70\b' -and $catalog['Disks'].Fields['Temperature'].Tip -match '\b60\b')
 
 # --- The problem list
 $steps = @(
