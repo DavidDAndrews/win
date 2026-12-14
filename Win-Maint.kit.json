@@ -1,12 +1,12 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.13.1",
+  "version": "2026.12.14.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1044600, "sha256": "e53512f31c1c0096080aac9015cf43deef07d2e9e05e01d17c2a0056fd2792b6" }
+    { "name": "Win-Maint.ps1", "size": 1047855, "sha256": "3369c57f08dc3292f467ec5ee464b9a768246836d7a3ae63f640e00e6dd3f564" }
   ],
   "notes": [
-    "The boxes Restart, Preview and Open the report stay in sight: long notes after a run, or a small screen, no longer push them out.",
-    "Where the list of steps has to scroll, it shows the step that is running."
+    "A hot drive is a problem of its own now, with its own advice: heat alone no longer reads as a failing disk to be replaced.",
+    "Too hot is from 70 degrees Celsius for an SSD or NVMe drive and from 60 for a spinning disk. Before, 60 for every drive."
   ],
-  "signature": "YjZbxkr8O0ndjPL7KF4bmEBU6HLYjGg3TwKCPE9rHZT0+3/VHxv//yOw9djwfaStU5rPM/YigvFoDS38nhWNFWD3GSre5tSBxXCiSE9ne/8m9OGPCqmq/HqnCIeYkPuvYuM1DU+8m6xMMeQT7G2X3E8+ZPZgXH0v3uZEl08MkP+x7gQAYSnxhnBrPYa5k7+vHSIWGZ4ptzevOXf/67/47mweJYfkl/qG9EG5wYxm2Zsw67ndNbhxsk9ye37HRtnowg5GXnLXYnP1zblwglzawVnC2RBTalOav9LmFIqyKZ4oyDeAhD/M8jqERcAuNaUjZSsMug66W5pzkGLKICHakSxVxBK4sBWBjDN/XHNjzcqsSn/AWU1cz5zNrkpJ/zQNJQJlwWnTBnx+UT8YJqWeS2824hdHAm3NRz8qTf7Ige5qXSTp41KCnttDiQ8Hg1+6nRYtE/9pObeRUWY/TW1Nr82sP9NLgOZkRPzdhK6mDpd47iJSk6Ow5gEfVeGBfkFi"
+  "signature": "aQJ2AWkmQlbHDQykD9zc87HyYjwzJFtwDtdC5tcnPvNPCtF516G4/a/w/aYejd8uvoslKAVOmlrtK4641Q5aaaMwsN8X75nBOdzT/HkpAfzFdESwL9A9u0Zof75lv6ZLscfXwqxp5K6dXvz3xeR4lRansf8oKu3sG0tV4lZw6YmB4STNYCYJplG/sG4/wAPT+85l2l4DsYFwayBHfDgwZRxFEyMUgTUz/cIQuPzsaRKUK3Z7DFMKe6N4E/ZnuNalg6UTAaus77+pQhOghBkK9A5vanNP7p6yvZNezDV+tNB3P+x8aN1rqmz9ztrCwtJAzba+VJ2Qgq312eQUsVPB3C1Z+qXuX/HEF000e7fTv1nnIFmVEyLrvOOKpCnfXSCSG1Vkb8jOIeY6lP0gcJbz+rmLeCIotYboRfCFZ9GNyf21z8dDk3gFKKUv3PauWJfZpSdxRSnWWefuVFfw5ltXRrJ9swij4psEYqVmSAMpDb4dqTsmwGlTpyXpXx0m+x5j"
 }
