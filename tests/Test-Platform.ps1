@@ -14,7 +14,7 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
@@ -320,6 +320,39 @@ foreach ($r in @(
     )) {
     $got = [string](Get-DismSourceRefusal -Line $r.Line -Since $r.Since)
     if ($got -ne $r.Want) { $bad++; 'FAIL refusal {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   refusal {0,-44} {1}' -f $r.T, $(if ($got) { $got } else { 'none' }) }
+}
+
+# What a scan of the component store says (Get-ComponentStoreVerdict): only damage, or a scan
+# without a verdict, makes the run look for a repair image. A healthy store needs none.
+foreach ($v in @(
+        @{ T = 'a healthy store'; Code = 0; State = 'Healthy'; Want = 'no image; known'; Says = 'healthy.*no repair image is needed' }
+        @{ T = 'damage that can be repaired'; Code = 0; State = 'Repairable'; Want = 'repair; known'; Says = 'found damage.*can be repaired' }
+        @{ T = 'damage Windows calls not repairable'; Code = 0; State = 'NonRepairable'; Want = 'repair; known'; Says = 'tried all the same' }
+        @{ T = 'a scan that failed'; Code = -2146498529; State = 'Healthy'; Want = 'repair; not known'; Says = 'no verdict \(DISM ended with 0x800F081F\)' }
+        @{ T = 'a state that cannot be read'; Code = 0; State = ''; Want = 'repair; not known'; Says = 'no verdict \(the state of the store could not be read\)' }
+        @{ T = 'a state nobody knows'; Code = 0; State = 'Unsupported'; Want = 'repair; not known'; Says = 'the state reads "Unsupported"' }
+    )) {
+    $verdict = Get-ComponentStoreVerdict -ScanCode $v.Code -State $v.State
+    $got = '{0}; {1}' -f $(if ($verdict.Damaged) { 'repair' } else { 'no image' }), $(if ($verdict.Known) { 'known' } else { 'not known' })
+    if ($got -ne $v.Want -or $verdict.Text -notmatch $v.Says) { $bad++; 'FAIL verdict {0}: {1} <> {2}; {3}' -f $v.T, $got, $v.Want, $verdict.Text } else { 'ok   verdict {0,-38} {1}' -f $v.T, $got }
+}
+
+# Which image is removed from the work folder (Test-ImageReplaced): one of another release
+# that the script downloaded itself, once the machine's own is there beside it. The image in
+# use, an image of the machine's own release and an image somebody put there all stay.
+foreach ($x in @(
+        @{ T = 'the 24H2 image beside the machine''s own'; Fit = $fit2; Best = $fit0; From = 'Microsoft'; Want = $true }
+        @{ T = 'the same, beside an older one of its release'; Fit = $fit2; Best = $fit1; From = 'Microsoft'; Want = $true }
+        @{ T = 'the same, downloaded from the share'; Fit = $fit2; Best = $fit0; From = 'Share'; Want = $true }
+        @{ T = 'the same, put there by hand'; Fit = $fit2; Best = $fit0; From = 'Local'; Want = $false }
+        @{ T = 'the same, without a record'; Fit = $fit2; Best = $fit0; From = ''; Want = $false }
+        @{ T = 'the 24H2 image beside a closer one of another release'; Fit = $fit2; Best = $fit2near; From = 'Microsoft'; Want = $false }
+        @{ T = 'an older image of the machine''s release'; Fit = $fit1; Best = $fit0; From = 'Microsoft'; Want = $false }
+        @{ T = 'the image in use'; Fit = $fit0; Best = $fit0; From = 'Microsoft'; Want = $false }
+        @{ T = 'the only image there'; Fit = $fit2; Best = $null; From = 'Microsoft'; Want = $false }
+    )) {
+    $got = [bool](Test-ImageReplaced -Fit $x.Fit -BestFit $x.Best -Source $x.From)
+    if ($got -ne $x.Want) { $bad++; 'FAIL replaced {0}: {1} <> {2}' -f $x.T, $got, $x.Want } else { 'ok   replaced {0,-52} {1}' -f $x.T, $(if ($got) { 'removed' } else { 'stays' }) }
 }
 
 # What the volume step does with each fixed volume: a full check by default (at restart for a

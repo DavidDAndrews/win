@@ -449,7 +449,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.15.1'
+$ScriptVersion = '2026.12.15.2'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -462,7 +462,7 @@ $StepDefinitions = @(
         Action = { Invoke-OldLogRemoval }
     }
     @{ Key = 'Repair'; Name = 'Component store repair'; Skip = 'SkipRepair'
-        About = 'DISM from a verified Windows image, then SFC'
+        About = 'DISM looks for damage and repairs it from a verified Windows image, then SFC'
         Action = { param($p) Invoke-ComponentRepair -Platform $p }
     }
     @{ Key = 'Volume'; Name = 'Volume check'; Skip = 'SkipVolumeRepair'
@@ -1722,6 +1722,46 @@ function Get-ImageDecision {
     [pscustomobject]@{ Action = $action; Held = $keep }
 }
 
+function Test-ImageReplaced {
+    # Whether an image in the work folder has had its day: it is of another release than the
+    # machine (level 2 of Get-RepairImageFit), an image of the machine's own release (level 0
+    # or 1) is there too, and the script downloaded this one itself (its record names
+    # Microsoft or the share). Pure. The image in use is never such a one, so it always stays
+    # for later runs (the owner, 2026-12-15: "I would leave the file for further maintenance
+    # runs"); and an image somebody copied into the folder (a record that says Local, or no
+    # record) is never removed, whatever it is.
+    param($Fit, $BestFit, [string]$Source)
+    if (-not $Fit -or -not $BestFit) { return $false }
+    if ($Source -ne 'Microsoft' -and $Source -ne 'Share') { return $false }
+    return ($Fit.Level -eq 2 -and $BestFit.Level -le 1)
+}
+
+function Remove-ReplacedImage {
+    # Removes from the work folder an image that Test-ImageReplaced says has had its day, with
+    # its record. The script always takes the closest image, so it would never read this one
+    # again. $true when it is gone; a preview only says what a real run removes.
+    param([string]$Path, [string]$By)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    $name = Split-Path $Path -Leaf
+    $size = Format-Size (Get-Item -LiteralPath $Path).Length
+    if (-not (Confirm-Action $Path ('Remove {0} ({1}): {2} has taken its place' -f $name, $size, $By))) { return $false }
+    try {
+        if ([IO.Path]::GetExtension($Path) -eq '.iso') {
+            $image = Get-DiskImage -ImagePath $Path -ErrorAction SilentlyContinue
+            if ($image -and $image.Attached) { Dismount-DiskImage -ImagePath $Path -WhatIf:$false | Out-Null }
+        }
+        Remove-Item -LiteralPath $Path -Force -WhatIf:$false -ErrorAction Stop
+        Remove-Item -LiteralPath ($Path + '.source.json') -Force -WhatIf:$false -ErrorAction SilentlyContinue
+        $RepairImageFacts.Remove($Path)
+        Write-Info ('Removed {0} ({1}) from the work folder: {2} has taken its place, and the older image would not be read again.' -f $name, $size, $By) Green
+        return $true
+    }
+    catch {
+        Write-Info ('{0} could not be removed: {1}' -f $name, $_.Exception.Message) Yellow
+        return $false
+    }
+}
+
 function Get-RepairSourceOrder {
     # The places a repair image is looked for, in the order they are tried. Pure, so the order
     # can be tested anywhere:
@@ -1792,18 +1832,20 @@ function Resolve-LocalImage {
         Write-Info ('Of the {0} images there that can repair this machine, {1} is the closest to it.' -f $usable.Count, $usable[0].File.Name)
     }
 
+    $chosen = $null
     foreach ($entry in $usable) {
         $file = $entry.File
         $record = Read-SourceRecord -File $file.FullName
         if ($record -and (Get-ExpectedHash $record)) {
-            if (Test-LocalCopy -Path $file.FullName -Item $record -Recorded) { return $file.FullName }
+            if (Test-LocalCopy -Path $file.FullName -Item $record -Recorded) { $chosen = $entry; break }
             Write-Info ('{0} is not used: it no longer matches the record made when it was saved.' -f $file.Name) Yellow
             continue
         }
 
         if ($WhatIfPreference) {
             Write-Info ('{0} has no record yet; a real run records its SHA1 for later checks.' -f $file.Name)
-            return $file.FullName
+            $chosen = $entry
+            break
         }
         try {
             Write-Info ('{0} has no record yet; recording its SHA1 for later checks...' -f $file.Name)
@@ -1820,9 +1862,23 @@ function Resolve-LocalImage {
         finally {
             Set-UiProgress -Done
         }
-        return $file.FullName
+        $chosen = $entry
+        break
     }
-    return $null
+    if (-not $chosen) { return $null }
+
+    # An image of another release that the script downloaded itself has had its day once the
+    # machine's own is there beside it (Test-ImageReplaced)
+    $best = Get-ImageFit -Path $chosen.File.FullName -Platform $Platform
+    foreach ($entry in $usable) {
+        if ($entry.File.FullName -eq $chosen.File.FullName) { continue }
+        $record = Read-SourceRecord -File $entry.File.FullName
+        $from = if ($record) { [string]$record.Source } else { '' }
+        if (Test-ImageReplaced -Fit (Get-ImageFit -Path $entry.File.FullName -Platform $Platform) -BestFit $best -Source $from) {
+            $null = Remove-ReplacedImage -Path $entry.File.FullName -By $chosen.File.Name
+        }
+    }
+    return $chosen.File.FullName
 }
 
 function Resolve-ShareIso {
@@ -2261,7 +2317,18 @@ function Resolve-RepairIso {
         if ($found) {
             $fit = Get-ImageFit -Path $found -Platform $Platform
             $decision = Get-ImageDecision -Fit $fit -HeldFit $held -MorePlaces $more
-            if (-not $decision.Held) { $kept = [pscustomobject]@{ Path = $found; Fit = $fit } }
+            if (-not $decision.Held) {
+                $before = $kept
+                $kept = [pscustomobject]@{ Path = $found; Fit = $fit }
+                if ($before) {
+                    # The image that was held has a closer one in its place now
+                    $record = Read-SourceRecord -File $before.Path
+                    $from = if ($record) { [string]$record.Source } else { '' }
+                    if (Test-ImageReplaced -Fit $before.Fit -BestFit $fit -Source $from) {
+                        $null = Remove-ReplacedImage -Path $before.Path -By (Split-Path $found -Leaf)
+                    }
+                }
+            }
             if ($decision.Action -eq 'Use') { return $kept.Path }
             Write-Info ('{0} is build {1}, {2}. Asking {3} for a closer one.' -f (Split-Path $found -Leaf), $fit.Image, $fit.Text, $next) Yellow
             continue
@@ -2419,7 +2486,43 @@ function Invoke-OnlineRepair {
     return $code
 }
 
+function Get-ComponentStoreVerdict {
+    # What a scan of the component store says, from the exit code of DISM /ScanHealth and the
+    # state Windows keeps of its store afterwards (Healthy, Repairable or NonRepairable: the
+    # names of DISM's own interface, which do not change with the language Windows speaks).
+    # Pure. Damaged says that the repair has to run, which is also so when the scan gave no
+    # verdict; Known says that it gave one.
+    param([int]$ScanCode = 0, [string]$State)
+    if ($ScanCode -eq 0 -and $State -eq 'Healthy') {
+        return [pscustomobject]@{ Damaged = $false; Known = $true; Text = 'The component store is healthy: there is nothing to repair, so no repair image is needed.' }
+    }
+    if ($ScanCode -eq 0 -and $State -eq 'Repairable') {
+        return [pscustomobject]@{ Damaged = $true; Known = $true; Text = 'The scan found damage in the component store. It can be repaired.' }
+    }
+    if ($ScanCode -eq 0 -and $State -eq 'NonRepairable') {
+        return [pscustomobject]@{ Damaged = $true; Known = $true; Text = 'The scan found damage in the component store that Windows calls not repairable. The repair is tried all the same.' }
+    }
+    $what = if ($ScanCode -ne 0) { 'DISM ended with 0x{0:X8}' -f $ScanCode } elseif ($State) { 'the state reads "{0}"' -f $State } else { 'the state of the store could not be read' }
+    [pscustomobject]@{ Damaged = $true; Known = $false; Text = ('The scan gave no verdict ({0}), so the repair runs as if there were damage.' -f $what) }
+}
+
+function Get-ComponentStoreState {
+    # The state Windows keeps of its component store since the last scan: Healthy, Repairable or
+    # NonRepairable; nothing when it cannot be read. Asked through DISM's own interface, because
+    # what dism.exe prints is in the language of the machine.
+    try { return [string](Repair-WindowsImage -Online -CheckHealth -ErrorAction Stop).ImageHealthState }
+    catch {
+        Write-Verbose ('The state of the component store could not be read: {0}' -f $_.Exception.Message)
+        return ''
+    }
+}
+
 function Invoke-ComponentRepair {
+    # DISM looks for damage first (/ScanHealth). A healthy component store needs no repair and so
+    # no repair image: nothing is looked for and nothing is downloaded (the owner, 2026-12-15).
+    # Only when the scan finds damage, or gives no verdict, is an image found (Resolve-RepairIso)
+    # and the store repaired from it, and from Windows Update for whatever the image does not
+    # hold. sfc /scannow follows in every case.
     param($Platform)
 
     if (-not $Platform.DismRestoreHealth) {
@@ -2437,16 +2540,30 @@ function Invoke-ComponentRepair {
         Write-WarningBox 'A restart is already pending; DISM may not be able to repair until after it.'
     }
 
-    $iso = Resolve-RepairIso -Platform $Platform
     if ($WhatIfPreference) {
+        # A preview scans nothing. It looks which image a real run would use if it found damage
+        # (nothing is downloaded for that) and says so.
+        Write-Info 'A real run looks for damage first and needs a repair image only if it finds some. The image it would use then:'
+        $iso = Resolve-RepairIso -Platform $Platform
         $what = if ($iso) { $iso } elseif ($DownloadPlanned) { '{0} (after downloading it)' -f $DownloadPlanned } else { 'Windows Update (no usable ISO or image)' }
-        Write-Info ('What if: DISM /RestoreHealth from {0}, then sfc /scannow' -f $what)
+        Write-Info ('What if: DISM /ScanHealth; only if it finds damage, DISM /RestoreHealth from {0}; then sfc /scannow' -f $what)
         return
     }
 
-    $code = Invoke-Native -FilePath 'dism.exe' -ArgumentList @('/Online', '/Cleanup-Image', '/CheckHealth') -Activity 'Checking the component store'
     $repaired = $false
     $notes = @()
+    $scan = Invoke-Native -FilePath 'dism.exe' -ArgumentList @('/Online', '/Cleanup-Image', '/ScanHealth') -Activity 'Looking for damage in the component store'
+    $verdict = Get-ComponentStoreVerdict -ScanCode $scan -State (Get-ComponentStoreState)
+    $iso = $null
+    if ($verdict.Damaged) {
+        Write-Info $verdict.Text Yellow
+        $iso = Resolve-RepairIso -Platform $Platform
+    }
+    else {
+        Write-Info $verdict.Text Green
+        $repaired = $true
+        $notes += 'no damage found'
+    }
 
     if ($iso) {
         $mounted = $false

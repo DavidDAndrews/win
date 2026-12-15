@@ -1,5 +1,4 @@
-2026.12.15.1
-- The repair image is really used now. DISM never read an install.esd the way it was handed over and repaired without a source. An ISO was not affected.
-- The image from Microsoft is the one for the machine's own Windows: for 26H2 the current 26300 image, not the 24H2 image of June 2025.
-- An image of another release in the work folder gives way to a closer one from Microsoft. The log says how close the image is to the machine.
-- A source that DISM does not take is now a warning in the run and in the step's note.
+2026.12.15.2
+- A repair image is fetched only when DISM finds damage. A healthy component store needs none, so most runs download nothing.
+- An image of another release that the script downloaded is removed once the machine's own image is in the work folder beside it.
+- The image in use stays in the work folder for later runs, as before.

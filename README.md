@@ -166,7 +166,7 @@ not replaced. A Win-Maint that the launcher has just installed or checked does n
 
 | Step | What happens | Switch to skip it |
 |---|---|---|
-| Component store repair | Finds a repair image for this machine (the work folder, then Microsoft, then the ISO share; see below), runs `DISM /RestoreHealth` with it as the only source, falls back to Windows Update if that isn't enough, then `sfc /scannow` | `-SkipRepair` |
+| Component store repair | Looks for damage with `DISM /ScanHealth`. Only if it finds some: finds a repair image for this machine (the work folder, then Microsoft, then the ISO share; see below), runs `DISM /RestoreHealth` with it as the only source and falls back to Windows Update if that isn't enough. Then `sfc /scannow` | `-SkipRepair` |
 | Volume check | A full check (`chkdsk /f`) of every fixed volume: at once if nothing is using it, otherwise at the next restart, before Windows starts (see below) | `-SkipVolumeRepair`, or `-SkipBootCheck` to only scan |
 | Cleanup | Archives and clears the event logs (a log Windows lets nobody clear is named and left); deletes temp files, caches, dumps, old logs, the Windows Update download cache, recycle bins and user profiles unused for 30 days. VSS shadow copies (restore points, previous versions of files) are kept unless `-DeleteShadowCopies` is given | `-SkipCleanup`, or one of `-SkipEventLogs`, `-SkipProfileCleanup`, `-SkipBrowserCache`, `-SkipRecycleBin` |
 | Windows Update | Downloads and installs the updates Windows offers, through Windows' own update interface, and shows how far each update is (see below). Repairs Windows Update first when asked to (`-RepairWindowsUpdate`), and without being asked when it is found not to be working (see below) | `-SkipWindowsUpdate` |
@@ -410,15 +410,19 @@ machine.
 
 ## Where the repair image comes from
 
-In this order, and every image is checked against the machine (build, architecture, installation
-type) before DISM uses it:
+A repair image is needed only when DISM's scan finds damage in the component store. A machine
+whose store is healthy looks for none and downloads nothing. When one is needed, it comes from
+these places, in this order, and every image is checked against the machine (build, architecture,
+installation type) before DISM uses it:
 
 1. **`-IsoPath`**, if you give one (an ISO, or an install `.wim`/`.esd`).
 2. **The work folder** (`C:\Win-Maint`): an ISO or install image that is already there and is of
    the machine's own Windows release. Nothing is downloaded. An image the script downloaded must
    still have the size and hash recorded with it; one you copied there yourself gets its SHA1
    recorded on first use. An image of another release of the same code base (a 24H2 image on a
-   26H2 machine) is used only when no other place has a closer one.
+   26H2 machine) is used only when no other place has a closer one; if the script downloaded it
+   itself, it is removed once the machine's own image is in the folder beside it. The image in
+   use, and any image you put there yourself, always stay for later runs.
 3. **Microsoft**, if the work folder has none of the machine's release (`-NoMicrosoftDownload`
    turns this off): the install image Microsoft's Media Creation Tool would fetch, with its
    published SHA256 or SHA1, or the Evaluation Center ISO. For Windows 11 24H2 and later that is
@@ -454,7 +458,8 @@ Everything is under the work folder, `C:\Win-Maint` unless `-WorkFolder` says ot
 - `Logs\<date_time>\`: `Win-Maint-Report.html` (the report, with the run's transcript as its Log
   section), the archived event logs, and copies of `CBS.log` and `dism.log` from the repair. A
   run that was stopped has no report; its transcript, `Win-Maint.log`, is there instead.
-- The repair image, with a `.source.json` record of where it came from and its hash.
+- The repair image, once a run has needed one, with a `.source.json` record of where it came
+  from and its hash.
 - `ai-cache.jsonl`, when an AI provider describes the events: its answers, kept for 90 days.
   The API key is not in the work folder: it is in `%ProgramData%\Win-Maint\ai.json`.
 - `last-clearing.json`, after a run with `-DeleteOldLogs`: when the event logs were last
