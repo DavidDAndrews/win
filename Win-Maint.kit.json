@@ -1,14 +1,13 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.15.1",
+  "version": "2026.12.15.2",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1068325, "sha256": "22ec4bae533638a17e53a790b88932a35fcf719da9050c269131784709235261" }
+    { "name": "Win-Maint.ps1", "size": 1075324, "sha256": "473837299895ef46fa942513739fde8fd43d487753f24688985746e323a476f6" }
   ],
   "notes": [
-    "The repair image is really used now. DISM never read an install.esd the way it was handed over and repaired without a source. An ISO was not affected.",
-    "The image from Microsoft is the one for the machine's own Windows: for 26H2 the current 26300 image, not the 24H2 image of June 2025.",
-    "An image of another release in the work folder gives way to a closer one from Microsoft. The log says how close the image is to the machine.",
-    "A source that DISM does not take is now a warning in the run and in the step's note."
+    "A repair image is fetched only when DISM finds damage. A healthy component store needs none, so most runs download nothing.",
+    "An image of another release that the script downloaded is removed once the machine's own image is in the work folder beside it.",
+    "The image in use stays in the work folder for later runs, as before."
   ],
-  "signature": "ZZFfZ12jGKc0X3nSJvP/QWjvPdISyiABdgYcaO7IuJgfSG5ggbYrvT9xH74OPk1QhMSCwDZcbFKSAuC+orGTt6DSmuQ5pE2Em37mmBJ7z+mDXuy42ZtFD0Bj/QQ9UUPaGuF9ysVvRURZKudT0IimY3kupAzYneFNu4I5evlS6TirMrkRCzZuhOKceDHTHn0Pp0CcTi9QZmc1ETfYIr2mKzECmlmXFSyn9ErRkkRaEQEa7dIcPXJET7dcLTyLkJSEdMU1JRpQS54SzXrMu+gNUYiDvSgQCW0mt0OWQsrWwq21tbGbLPrL1g9suWUOha51a4XzDOz5Yw+kVWWfBGEd+AJ611sPM1FUDTWCCmQtjSij6gjErPzMpOeXs1irETpOMIuKjhxvvtUxGrRS/8kWotA80A7jj3sXam8pY5AX/DcKuknQiAngxL6xq7Rd3fx3K4Zhutz7JOMPbUD3Lq+qaqEZ7lKYrKLfHF8NqotD8C2xyhgPsyTX1lzNyEF7iKCc"
+  "signature": "NPrtU4H2BD1V+4CRzQw1ICjY2PGk8bu3aF14+v49J5omn/evPEu5a4wPPSNMSvF8+/xwvZ66vmzTc62nZ1JFDFWI99a2Cob/Sud2QcrCb93CAyHm+khU0ofmaq1z+1olQwW7J0OKnuh3S0jLKwn4PiArrc90ScHtbGkjxzsdixsSlJB0YkXqWUDesH1Oa5nQHRHOWY0Sjbytp2FP3/67JOM0s7IIZsN0hOQRnrif2t6PBMo5DGcApuYiaADgenQD1H4RvPMMRTlF4GxK+UMKSNZ0vT8kF6Bn+OgCkY3gXoV87xvotpSlIhbx3RlCR4vngaBiEPGhlk03g5+9Lv/Ixj/t3I3mt5QzxggKBalsfv6DLjNCF2IbyrNsgkK2XM4Bf5zrYSdd/MlwpNoj1PKvuRh66JiTRXSJZ3F/F3hIEn5r2sm497abtQrDZHJRjkGJQQKX6WnOq/A+9c7qagv7hqvlS+fJfjrGzH+Su1eiFvTNsp5pdK1z2d9JNR8jv436"
 }
