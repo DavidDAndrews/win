@@ -1,12 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.14.1",
+  "version": "2026.12.15.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1047855, "sha256": "3369c57f08dc3292f467ec5ee464b9a768246836d7a3ae63f640e00e6dd3f564" }
+    { "name": "Win-Maint.ps1", "size": 1068325, "sha256": "22ec4bae533638a17e53a790b88932a35fcf719da9050c269131784709235261" }
   ],
   "notes": [
-    "A hot drive is a problem of its own now, with its own advice: heat alone no longer reads as a failing disk to be replaced.",
-    "Too hot is from 70 degrees Celsius for an SSD or NVMe drive and from 60 for a spinning disk. Before, 60 for every drive."
+    "The repair image is really used now. DISM never read an install.esd the way it was handed over and repaired without a source. An ISO was not affected.",
+    "The image from Microsoft is the one for the machine's own Windows: for 26H2 the current 26300 image, not the 24H2 image of June 2025.",
+    "An image of another release in the work folder gives way to a closer one from Microsoft. The log says how close the image is to the machine.",
+    "A source that DISM does not take is now a warning in the run and in the step's note."
   ],
-  "signature": "aQJ2AWkmQlbHDQykD9zc87HyYjwzJFtwDtdC5tcnPvNPCtF516G4/a/w/aYejd8uvoslKAVOmlrtK4641Q5aaaMwsN8X75nBOdzT/HkpAfzFdESwL9A9u0Zof75lv6ZLscfXwqxp5K6dXvz3xeR4lRansf8oKu3sG0tV4lZw6YmB4STNYCYJplG/sG4/wAPT+85l2l4DsYFwayBHfDgwZRxFEyMUgTUz/cIQuPzsaRKUK3Z7DFMKe6N4E/ZnuNalg6UTAaus77+pQhOghBkK9A5vanNP7p6yvZNezDV+tNB3P+x8aN1rqmz9ztrCwtJAzba+VJ2Qgq312eQUsVPB3C1Z+qXuX/HEF000e7fTv1nnIFmVEyLrvOOKpCnfXSCSG1Vkb8jOIeY6lP0gcJbz+rmLeCIotYboRfCFZ9GNyf21z8dDk3gFKKUv3PauWJfZpSdxRSnWWefuVFfw5ltXRrJ9swij4psEYqVmSAMpDb4dqTsmwGlTpyXpXx0m+x5j"
+  "signature": "ZZFfZ12jGKc0X3nSJvP/QWjvPdISyiABdgYcaO7IuJgfSG5ggbYrvT9xH74OPk1QhMSCwDZcbFKSAuC+orGTt6DSmuQ5pE2Em37mmBJ7z+mDXuy42ZtFD0Bj/QQ9UUPaGuF9ysVvRURZKudT0IimY3kupAzYneFNu4I5evlS6TirMrkRCzZuhOKceDHTHn0Pp0CcTi9QZmc1ETfYIr2mKzECmlmXFSyn9ErRkkRaEQEa7dIcPXJET7dcLTyLkJSEdMU1JRpQS54SzXrMu+gNUYiDvSgQCW0mt0OWQsrWwq21tbGbLPrL1g9suWUOha51a4XzDOz5Yw+kVWWfBGEd+AJ611sPM1FUDTWCCmQtjSij6gjErPzMpOeXs1irETpOMIuKjhxvvtUxGrRS/8kWotA80A7jj3sXam8pY5AX/DcKuknQiAngxL6xq7Rd3fx3K4Zhutz7JOMPbUD3Lq+qaqEZ7lKYrKLfHF8NqotD8C2xyhgPsyTX1lzNyEF7iKCc"
 }
