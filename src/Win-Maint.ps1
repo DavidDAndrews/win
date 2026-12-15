@@ -449,7 +449,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.14.1'
+$ScriptVersion = '2026.12.15.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -489,13 +489,21 @@ $StepDefinitions = @(
 
 # Where Microsoft offers a repair image for a platform: the first place an image is downloaded
 # from when the work folder has none that fits (see Get-RepairSourceOrder).
-# A source fits a machine of the same family whose servicing range holds Build (see
-# Resolve-PlatformProfile: the 26100 images also repair 25H2 and 26H2).
-#   Catalog: a Media Creation Tool catalog (products.cab). It lists the install ESD for every
-#            edition, language and architecture with its size, SHA1 and download URL.
+# A source can repair a machine of the same family whose servicing range holds Build (see
+# Resolve-PlatformProfile: 24H2, 25H2 and 26H2 are one code base, 26100). Of the images that
+# can, the one to take is the closest to the machine's update level (Get-RepairImageFit): the
+# 26100.4349 image of June 2025 is no match for a machine at 26300.10251.
+#   Service: the catalog Microsoft's own Media Creation Tool asks the update service for
+#            (Get-MicrosoftCatalogXml). It lists the newest media of the code base, which
+#            Microsoft builds again with each month's updates, with size, SHA256 and URL.
+#   Catalog: a Media Creation Tool catalog at a fixed address (products.cab). It lists the
+#            install ESD for every edition, language and architecture with its size, SHA1 and
+#            download URL. The one for Windows 11 stopped at 24H2 (26100.4349); it is still
+#            the closest image for a machine that is near that level.
 #   Iso:     an Evaluation Center ISO (x64, en-us). No hash is published for these, so the SHA1
 #            is recorded after the first download and checked on later runs.
 $MicrosoftSources = @(
+    @{ Family = 'Windows 11'; Build = 26100; Kind = 'Service'; Product = 'Windows.Products.Cab.amd64'; Version = '26100.0.0.0'; OsVersion = '10.0.26100.1' }
     @{ Family = 'Windows 11'; Build = 26100; Kind = 'Catalog'; Url = 'https://go.microsoft.com/fwlink/?LinkId=2156292' }
     @{ Family = 'Windows 11'; Build = 22631; Kind = 'Catalog'; Url = 'https://download.microsoft.com/download/6/2/b/62b47bc5-1b28-4bfa-9422-e7a098d326d4/products_win11_20231208.cab' }
     @{ Family = 'Windows 11'; Build = 22621; Kind = 'Catalog'; Url = 'https://download.microsoft.com/download/b/1/9/b19bd7fd-78c4-4f88-8c40-3e52aee143c2/products_win11_20230510.cab.cab' }
@@ -511,9 +519,15 @@ $MicrosoftSources = @(
     @{ Family = 'Server 2016'; Build = 14393; Kind = 'Iso'; Url = 'https://go.microsoft.com/fwlink/p/?LinkID=2195174&clcid=0x409&culture=en-us&country=US' }
     @{ Family = 'Server 2012 R2'; Build = 9600; Kind = 'Iso'; Url = 'https://go.microsoft.com/fwlink/p/?LinkID=2195443&clcid=0x409&culture=en-us&country=US' }
 )
+# Where the update service is asked for the catalog of a 'Service' source. It is the address,
+# and the question, of Microsoft's Media Creation Tool (its SetupMgr.dll and udiapi.dll), which
+# falls back to the fixed link when the service has no answer.
+$MicrosoftUpdateService = 'https://fe3.delivery.mp.microsoft.com/UpdateMetadataService/updates/search/v1/bydeviceinfo'
 # What the places of Get-RepairSourceOrder are called in the output
 $RepairSourceNames = @{ Given = '-IsoPath'; Local = 'the work folder'; Microsoft = 'Microsoft'; Share = 'the ISO share' }
 $DownloadPlanned = $null
+# Build and update level of the images Test-RepairSource has looked at, by path (Get-ImageFit)
+$RepairImageFacts = @{}
 $Cmdlet = $PSCmdlet
 $StepResults = New-Object System.Collections.Generic.List[object]
 $StepStatus = $null
@@ -1266,6 +1280,7 @@ function Get-ShareFileList {
             Modified     = [datetime]$child.lastModifiedDateTime
             QuickXorHash = $hash
             Sha1         = $null
+            Sha256       = $null
             DownloadUrl  = [string]$child.'@content.downloadUrl'
             Listed       = $listed
             Source       = 'Share'
@@ -1274,9 +1289,11 @@ function Get-ShareFileList {
 }
 
 function Get-ExpectedHash {
-    # The hash a remote item publishes: QuickXorHash (OneDrive share) or SHA1 (Microsoft catalog)
+    # The hash a remote item publishes: QuickXorHash (OneDrive share), SHA256 (the catalog
+    # Microsoft's update service hands out) or SHA1 (its catalogs at a fixed address)
     param($Item)
     if ($Item.QuickXorHash) { return [string]$Item.QuickXorHash }
+    if ($Item.Sha256) { return ([string]$Item.Sha256).ToLowerInvariant() }
     if ($Item.Sha1) { return ([string]$Item.Sha1).ToLowerInvariant() }
     return $null
 }
@@ -1285,8 +1302,19 @@ function Get-LocalHash {
     # Computes, for a local file, the same kind of hash $Item publishes
     param([string]$Path, $Item)
     if ($Item.QuickXorHash) { return Get-QuickXorHash -Path $Path }
+    if ($Item.Sha256) { return Get-Sha256Hash -Path $Path }
     if ($Item.Sha1) { return Get-Sha1Hash -Path $Path }
     return $null
+}
+
+function Get-Sha256Hash {
+    # SHA256 of a file as lower-case hex (not Get-FileHash: see Get-Sha1Hash). The crypto
+    # provider class, because it is the one that also works where Windows is set to FIPS mode.
+    param([string]$Path)
+    $sha256 = New-Object Security.Cryptography.SHA256CryptoServiceProvider
+    $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 4MB)
+    try { return ([BitConverter]::ToString($sha256.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
+    finally { $stream.Dispose(); $sha256.Dispose() }
 }
 
 function Get-Sha1Hash {
@@ -1469,6 +1497,7 @@ function Write-SourceRecord {
         Modified     = $(if ($Item.Modified) { ([datetime]$Item.Modified).ToString('o') } else { $null })
         QuickXorHash = $Item.QuickXorHash
         Sha1         = $Item.Sha1
+        Sha256       = $Item.Sha256
         DownloadUrl  = $(if ($Item.Source -eq 'Microsoft') { $Item.DownloadUrl } else { $null })
         VerifiedOn   = (Get-Date).ToString('o')
     } | ConvertTo-Json | Set-Content -LiteralPath ($File + '.source.json') -Encoding UTF8 -WhatIf:$false
@@ -1484,11 +1513,14 @@ function Read-SourceRecord {
     if ($record.PSObject.Properties['Source'] -and $record.Source) { $source = [string]$record.Source }
     $sha1 = $null
     if ($record.PSObject.Properties['Sha1']) { $sha1 = $record.Sha1 }
+    $sha256 = $null
+    if ($record.PSObject.Properties['Sha256']) { $sha256 = $record.Sha256 }
     [pscustomobject]@{
         Name         = $record.Name
         Size         = [long]$record.Size
         QuickXorHash = $record.QuickXorHash
         Sha1         = $sha1
+        Sha256       = $sha256
         Source       = $source
     }
 }
@@ -1527,19 +1559,27 @@ function Test-RepairSource {
                     Get-WindowsImage -ImagePath $imageFile.Path -Index $_.ImageIndex
                 } | Where-Object { $_.InstallationType -in 'Client', 'Server', 'Server Core' })
             if (-not $images) { throw 'it holds no Windows install image' }
-            $builds = @($images | ForEach-Object { ([version]$_.Version).Build } | Sort-Object -Unique)
+            # Build and update level, as in 26300.10251 (the level is the last part of the version)
+            $versions = @($images | ForEach-Object { [version]$_.Version })
+            $builds = @($versions | ForEach-Object { $_.Build } | Sort-Object -Unique)
+            $levels = @($versions | ForEach-Object { if ($_.Revision -ge 0) { '{0}.{1}' -f $_.Build, $_.Revision } else { [string]$_.Build } } | Sort-Object -Unique)
             $arches = @($images | ForEach-Object {
                     $name = $archNames[[int]$_.Architecture]
                     if ($name) { $name } else { 'unknown ({0})' -f $_.Architecture }
                 } | Sort-Object -Unique)
             $types = @($images | ForEach-Object { $_.InstallationType } | Sort-Object -Unique)
             $editions = @($images | ForEach-Object { $_.EditionId } | Sort-Object -Unique)
-            $summary = 'build {0}, {1}, {2} image(s): {3}' -f ($builds -join '/'), ($arches -join '/'), $images.Count, ($editions -join ', ')
+            $summary = 'build {0}, {1}, {2} image(s): {3}' -f ($levels -join '/'), ($arches -join '/'), $images.Count, ($editions -join ', ')
 
-            $fitting = @($builds | Where-Object { $_ -ge $Platform.BaseBuild -and $_ -le $Platform.MaxBuild })
+            $fitting = @($versions | Where-Object { $_.Build -ge $Platform.BaseBuild -and $_.Build -le $Platform.MaxBuild })
             if (-not $fitting) {
                 $range = if ($Platform.BaseBuild -eq $Platform.MaxBuild) { [string]$Platform.Build } else { '{0} to {1}' -f $Platform.BaseBuild, $Platform.MaxBuild }
                 $problems += ('it is build {0}; this machine needs build {1}' -f ($builds -join '/'), $range)
+            }
+            else {
+                # Kept for Get-ImageFit: how close this image is to the machine decides between
+                # it and the images of the other places
+                $RepairImageFacts[$Path] = [pscustomobject]@{ Build = [int]$fitting[0].Build; Revision = [int]$fitting[0].Revision }
             }
             if ($arches -notcontains $Platform.Architecture) {
                 $problems += ('it is for {0}; this machine is {1}' -f ($arches -join '/'), $Platform.Architecture)
@@ -1615,6 +1655,73 @@ function Request-Download {
     return $true
 }
 
+function Get-RepairImageFit {
+    # How close an image is to a machine: what decides between the images that can repair it.
+    # Pure. DISM takes a damaged file from an image only when the image holds that very version
+    # of it, and a file's version is the update level at which it last changed (the number after
+    # the build: 10251 in 26300.10251). So an image at the machine's own update level holds
+    # everything, and one further away holds only what has not changed in between. The builds of
+    # one servicing family share their files (26100, 26200 and 26300 are one code base), so
+    # there the update level is what counts and the build only names the release.
+    #   Level 0  the machine's own update level
+    #   Level 1  the machine's own release (the same build) at another update level
+    #   Level 2  another release of the same family
+    #   Level 9  not of the machine's family: it cannot repair it
+    # Distance is the number of update levels between the two (-1: not known), and Rank puts
+    # images in order, the closest first.
+    param($Platform, [int]$Build, [int]$Revision = -1)
+
+    $own = [int]$Platform.UBR
+    $machine = if ($own -gt 0) { '{0}.{1}' -f $Platform.Build, $own } else { [string]$Platform.Build }
+    $image = if ($Revision -ge 0) { '{0}.{1}' -f $Build, $Revision } else { [string]$Build }
+    $distance = -1
+    if ($Revision -ge 0 -and $own -gt 0) { $distance = [Math]::Abs($Revision - $own) }
+
+    if ($Build -lt $Platform.BaseBuild -or $Build -gt $Platform.MaxBuild) {
+        $level = 9
+        $text = 'not this machine''s Windows ({0})' -f $machine
+    }
+    elseif ($distance -eq 0) {
+        $level = 0
+        $text = 'this machine''s own update level'
+    }
+    elseif ($Build -eq $Platform.Build) {
+        $level = 1
+        $text = if ($distance -gt 0) { 'this machine''s release at another update level (the machine is at {0})' -f $own } else { 'this machine''s release' }
+    }
+    else {
+        $level = 2
+        $text = 'another release of this machine''s Windows ({0}): it holds only the files that are the same in both' -f $machine
+    }
+    $far = if ($distance -lt 0) { 999999 } else { [Math]::Min($distance, 999998) }
+    [pscustomobject]@{ Level = $level; Distance = $distance; Rank = $level * 1000000 + $far; Image = $image; Machine = $machine; Text = $text }
+}
+
+function Get-ImageFit {
+    # How close an image that Test-RepairSource has passed is to this machine. One it has not
+    # looked at counts as the machine's own release, which is what every image that passed
+    # counted as before the update level was looked at.
+    param([string]$Path, $Platform)
+    $facts = $RepairImageFacts[$Path]
+    if ($facts) { return Get-RepairImageFit -Platform $Platform -Build $facts.Build -Revision $facts.Revision }
+    return Get-RepairImageFit -Platform $Platform -Build $Platform.Build -Revision -1
+}
+
+function Get-ImageDecision {
+    # What to do with the image a place has come up with. Pure.
+    #   Use   stop looking and take the closest image found so far
+    #   Hold  keep it, and ask the next place whether it has a closer one
+    # An image of the machine's own release is taken at once (level 0 or 1 of
+    # Get-RepairImageFit). One of another release is held while there is a place left to ask,
+    # because that place may have the machine's own. Held says that the image kept from an
+    # earlier place is the closer of the two.
+    param($Fit, $HeldFit, [bool]$MorePlaces)
+    $keep = [bool]($HeldFit -and $HeldFit.Rank -le $Fit.Rank)
+    $best = if ($keep) { $HeldFit } else { $Fit }
+    $action = if ($best.Level -le 1 -or -not $MorePlaces) { 'Use' } else { 'Hold' }
+    [pscustomobject]@{ Action = $action; Held = $keep }
+}
+
 function Get-RepairSourceOrder {
     # The places a repair image is looked for, in the order they are tried. Pure, so the order
     # can be tested anywhere:
@@ -1656,10 +1763,12 @@ function Get-LocalImageOrder {
 }
 
 function Resolve-LocalImage {
-    # A repair image that is already in the work folder and fits this machine, or $null. Nothing
-    # is downloaded and nothing outside the machine is asked. An image with a download record
-    # must still have the recorded size and hash. One without a record (copied here by hand)
-    # is used as it is, and its SHA1 is recorded so that later runs can tell if it changes.
+    # The repair image in the work folder that is closest to this machine, or $null. Nothing is
+    # downloaded and nothing outside the machine is asked. Every image there that can repair the
+    # machine is looked at, and the one closest to its update level is taken (Get-RepairImageFit;
+    # of two that are equally close, the first in Get-LocalImageOrder). An image with a download
+    # record must still have the recorded size and hash. One without a record (copied here by
+    # hand) is used as it is, and its SHA1 is recorded so that later runs can tell if it changes.
     param($Platform)
 
     Set-UiProgress -Activity 'Looking for a repair image' -Status ('Looking in {0}' -f $WorkFolder)
@@ -1672,10 +1781,19 @@ function Resolve-LocalImage {
         return $null
     }
 
+    $usable = @()
     foreach ($file in $candidates) {
         Write-Info ('Local image: {0}, {1}, modified {2:yyyy-MM-dd}' -f $file.Name, (Format-Size $file.Length), $file.LastWriteTime)
         if (-not (Test-RepairSource -Path $file.FullName -Platform $Platform)) { continue }
+        $usable += [pscustomobject]@{ File = $file; Rank = (Get-ImageFit -Path $file.FullName -Platform $Platform).Rank; Position = $usable.Count }
+    }
+    $usable = @($usable | Sort-Object Rank, Position)
+    if ($usable.Count -gt 1) {
+        Write-Info ('Of the {0} images there that can repair this machine, {1} is the closest to it.' -f $usable.Count, $usable[0].File.Name)
+    }
 
+    foreach ($entry in $usable) {
+        $file = $entry.File
         $record = Read-SourceRecord -File $file.FullName
         if ($record -and (Get-ExpectedHash $record)) {
             if (Test-LocalCopy -Path $file.FullName -Item $record -Recorded) { return $file.FullName }
@@ -1692,7 +1810,7 @@ function Resolve-LocalImage {
             Set-UiProgress -Activity ('Checking {0}' -f $file.Name) -Status ('Hashing {0}' -f (Format-Size $file.Length))
             $item = [pscustomobject]@{
                 Name = $file.Name; Source = 'Local'; Size = $file.Length; Modified = $file.LastWriteTime
-                QuickXorHash = $null; Sha1 = (Get-Sha1Hash -Path $file.FullName); DownloadUrl = $null
+                QuickXorHash = $null; Sha1 = (Get-Sha1Hash -Path $file.FullName); Sha256 = $null; DownloadUrl = $null
             }
             Write-SourceRecord -File $file.FullName -Item $item
         }
@@ -1770,28 +1888,69 @@ function Resolve-ShareIso {
     return $null
 }
 
+function Get-MicrosoftSourceRank {
+    # Which kind of image a source of $MicrosoftSources is for this machine: 0 the LTSC ISO of
+    # the machine's own kind (IoT or not), 1 the other LTSC ISO, 2 the ordinary images. Pure.
+    param($Source, $Platform)
+    $ltsc = [bool]$Source['Ltsc']
+    if ($ltsc -and ([bool]$Source['Iot']) -eq ($Platform.EditionID -match '^IoT')) { return 0 }
+    if ($ltsc) { return 1 }
+    return 2
+}
+
 function Get-MicrosoftSource {
-    # The entries of $MicrosoftSources that can repair this machine, best first
+    # The entries of $MicrosoftSources that can repair this machine. LTSC machines: the LTSC ISO
+    # first (IoT or not, as the machine is), then the ordinary images of the same release as a
+    # fallback. Within a kind they keep the order of the list: which of several images is the
+    # one to fetch is decided later, by what each source turns out to hold
+    # (Get-MicrosoftItemOrder).
     param($Platform)
-    $isIot = $Platform.EditionID -match '^IoT'
-    $ranked = foreach ($source in $MicrosoftSources) {
+    $ranked = for ($i = 0; $i -lt $MicrosoftSources.Count; $i++) {
+        $source = $MicrosoftSources[$i]
         if ($source.Family -ne $Platform.Family) { continue }
         if ($source.Build -lt $Platform.BaseBuild -or $source.Build -gt $Platform.MaxBuild) { continue }
         if ($source.Kind -eq 'Iso' -and $Platform.Architecture -ne 'AMD64') { continue }
-        $ltsc = [bool]$source['Ltsc']
-        if ($ltsc -and -not $Platform.IsLtsc) { continue }
-        # LTSC machines: the LTSC ISO first (IoT or not, as the machine is), then the ordinary
-        # images of the same release as a fallback
-        $rank = if ($ltsc -and ([bool]$source['Iot']) -eq $isIot) { 0 } elseif ($ltsc) { 1 } else { 2 }
-        [pscustomobject]@{ Rank = $rank; Build = $source.Build; Source = $source }
+        if ($source['Ltsc'] -and -not $Platform.IsLtsc) { continue }
+        [pscustomobject]@{ Rank = (Get-MicrosoftSourceRank -Source $source -Platform $Platform); Build = $source.Build; Index = $i; Source = $source }
     }
-    @($ranked | Sort-Object Rank, @{ Expression = { $_.Build }; Descending = $true } | ForEach-Object { $_.Source })
+    @($ranked | Sort-Object Rank, @{ Expression = { $_.Build }; Descending = $true }, Index | ForEach-Object { $_.Source })
 }
 
-function Get-MicrosoftCatalogItem {
-    # Reads one Media Creation Tool catalog and returns the install ESD for this machine's
-    # edition, language and architecture (falling back to Professional, then to en-us), or $null
-    param($Source, $Platform)
+function ConvertFrom-CatalogAnswer {
+    # What Microsoft's update service answers when it is asked for the Media Creation Tool's
+    # catalog: where products.cab is, how big it is and its SHA256 (the service gives the hash
+    # in base64; here it is lower-case hex). $null when the answer names no such file. Pure.
+    param([string]$Json)
+    try { $answer = ConvertFrom-Json -InputObject $Json } catch { return $null }
+    foreach ($entry in @($answer)) {
+        if (-not $entry -or -not $entry.PSObject.Properties['FileLocations']) { continue }
+        foreach ($location in @($entry.FileLocations)) {
+            if (-not $location) { continue }
+            $url = [string]$location.Url
+            if ($url -notmatch '^https?://') { continue }
+            $hash = $null
+            try {
+                $bytes = [Convert]::FromBase64String([string]$location.Digest)
+                if ($bytes.Length -eq 32) { $hash = ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant() }
+            }
+            catch { $hash = $null }
+            if (-not $hash) { continue }
+            $size = 0L
+            $null = [long]::TryParse([string]$location.Size, [ref]$size)
+            return [pscustomobject]@{ Url = $url; Size = $size; Sha256 = $hash }
+        }
+    }
+    return $null
+}
+
+function Get-MicrosoftCatalogXml {
+    # Downloads one of Microsoft's Media Creation Tool catalogs and returns it as XML.
+    #   Catalog: products.cab at a fixed address, over https.
+    #   Service: the update service is asked, over https, where the current products.cab is and
+    #            what its SHA256 is. It is the question the Media Creation Tool itself asks, with
+    #            the product, version and Windows version the source names. The file then comes
+    #            over plain http, as the service gives it, and is taken only with that hash.
+    param($Source)
 
     $folder = Join-Path $env:TEMP ('Win-Maint-catalog-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $folder -Force -WhatIf:$false | Out-Null
@@ -1799,7 +1958,23 @@ function Get-MicrosoftCatalogItem {
         $cab = Join-Path $folder 'products.cab'
         $previousProgress = $ProgressPreference
         $ProgressPreference = 'SilentlyContinue'
-        try { Invoke-WebRequest -Uri $Source.Url -OutFile $cab -UseBasicParsing -UserAgent $UserAgent -TimeoutSec 60 }
+        try {
+            if ($Source.Kind -eq 'Service') {
+                $question = '{{"Products":"PN={0}&V={1}","DeviceAttributes":"DUScan=1;OSVersion={2}"}}' -f $Source.Product, $Source.Version, $Source.OsVersion
+                $reply = Invoke-WebRequest -Uri $MicrosoftUpdateService -Method Post -ContentType 'application/json' -Body $question -UseBasicParsing -UserAgent $UserAgent -TimeoutSec 60
+                $text = $reply.Content
+                if ($text -is [byte[]]) { $text = [Text.Encoding]::UTF8.GetString($text) }
+                $where = ConvertFrom-CatalogAnswer -Json ([string]$text)
+                if (-not $where) { throw 'The update service named no catalog.' }
+                Invoke-WebRequest -Uri $where.Url -OutFile $cab -UseBasicParsing -UserAgent $UserAgent -TimeoutSec 60
+                if ((Get-Sha256Text ([IO.File]::ReadAllBytes($cab))) -ne $where.Sha256) {
+                    throw 'The catalog does not have the hash the update service gave for it.'
+                }
+            }
+            else {
+                Invoke-WebRequest -Uri $Source.Url -OutFile $cab -UseBasicParsing -UserAgent $UserAgent -TimeoutSec 60
+            }
+        }
         finally { $ProgressPreference = $previousProgress }
         # expand.exe unpacks a one-file cabinet under the cabinet's own name, whatever -F says,
         # so it gets its own folder and whichever file lands there is the catalog XML
@@ -1814,13 +1989,25 @@ function Get-MicrosoftCatalogItem {
     finally {
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false
     }
+    return $xml
+}
+
+function Select-CatalogItem {
+    # The install ESD a Media Creation Tool catalog lists for this machine: its architecture,
+    # edition and language (falling back to Professional, then to en-us), as a download item, or
+    # $null. Pure: the catalog is given as XML. Build and Revision are the image's build and
+    # update level, read from the file's name (26300.10251.261209-2346...); Note says which
+    # fallback was taken. A catalog from the update service gives a SHA256 for each file, the
+    # catalogs at a fixed address a SHA1.
+    param($Xml, $Platform)
 
     $arch = @{ AMD64 = 'x64'; ARM64 = 'ARM64'; x86 = 'x86' }[[string]$Platform.Architecture]
-    $entries = @($xml.SelectNodes('//File') | Where-Object { [string]$_.Architecture -eq $arch })
+    $entries = @($Xml.SelectNodes('//File') | Where-Object { [string]$_.Architecture -eq $arch })
     if (-not $entries) { return $null }
 
     $edition = Get-EditionFamily $Platform.EditionID
     $pick = $null
+    $note = $null
     foreach ($try in @(
             @{ Edition = $edition; Language = $Platform.Language },
             @{ Edition = 'Professional'; Language = $Platform.Language },
@@ -1829,30 +2016,56 @@ function Get-MicrosoftCatalogItem {
         $pick = $entries | Where-Object { [string]$_.Edition -eq $try.Edition -and [string]$_.LanguageCode -eq $try.Language } | Select-Object -First 1 -Wait
         if ($pick) {
             if ($try.Edition -ne $edition -or $try.Language -ne $Platform.Language) {
-                Write-Info ('Microsoft has no {0} {1} image; using {2} {3}.' -f $edition, $Platform.Language, $try.Edition, $try.Language) Yellow
+                $note = 'Microsoft has no {0} {1} image; using {2} {3}.' -f $edition, $Platform.Language, $try.Edition, $try.Language
             }
             break
         }
     }
     if (-not $pick) { return $null }
 
+    $name = [string]$pick.FileName
+    $build = 0
+    $level = -1
+    $version = [regex]::Match($name, '^(\d{4,5})\.(\d+)\.')
+    if ($version.Success) {
+        $build = [int]$version.Groups[1].Value
+        $level = [int]$version.Groups[2].Value
+    }
+    $sha1 = ([string]$pick.Sha1).Trim().ToLowerInvariant()
+    $sha256 = ([string]$pick.Sha256).Trim().ToLowerInvariant()
     [pscustomobject]@{
-        Name         = [string]$pick.FileName
+        Name         = $name
         Size         = [long]$pick.Size
-        Sha1         = ([string]$pick.Sha1).ToLowerInvariant()
+        Sha1         = $(if ($sha1) { $sha1 } else { $null })
+        Sha256       = $(if ($sha256) { $sha256 } else { $null })
         QuickXorHash = $null
         # Plain http, as the catalog gives it (the https name has no valid certificate). The file
-        # is trusted because its SHA1 comes from the catalog, which was fetched over https.
+        # is trusted because its hash comes from the catalog, which was fetched over https or
+        # checked against a hash that was.
         DownloadUrl  = [string]$pick.FilePath
         Modified     = $null
-        Listed       = Get-Date
+        Listed       = $null
         Source       = 'Microsoft'
+        Build        = $build
+        Revision     = $level
+        Note         = $note
     }
+}
+
+function Get-MicrosoftCatalogItem {
+    # Reads one of Microsoft's catalogs and returns the install ESD it lists for this machine
+    # (Select-CatalogItem), or $null
+    param($Source, $Platform)
+    $item = Select-CatalogItem -Xml (Get-MicrosoftCatalogXml -Source $Source) -Platform $Platform
+    if ($item) { $item.Listed = Get-Date }
+    return $item
 }
 
 function Get-MicrosoftIsoItem {
     # Follows an Evaluation Center link to its ISO and returns it as a download item: name and
-    # size from Microsoft's server. No hash is published for these.
+    # size from Microsoft's server, and the build and update level where the name gives them
+    # (26100.1742.240906-0331...; otherwise the source's build, and -1). No hash is published
+    # for these.
     param($Source)
     $request = [Net.HttpWebRequest]::Create($Source.Url)
     $request.Method = 'HEAD'
@@ -1869,6 +2082,13 @@ function Get-MicrosoftIsoItem {
     if ($name -notmatch '\.iso$' -or $length -lt 1GB -or $final.Host -notmatch '\.microsoft\.com$') {
         throw ('The Microsoft link no longer leads to an ISO (it ends at {0}).' -f $final.Host)
     }
+    $build = [int]$Source.Build
+    $level = -1
+    $version = [regex]::Match($name, '^(\d{4,5})\.(\d+)\.')
+    if ($version.Success) {
+        $build = [int]$version.Groups[1].Value
+        $level = [int]$version.Groups[2].Value
+    }
     # Some of these are just SERVER_EVAL_x64FRE_en-us.iso, so the local name says what it is
     $label = ($Source.Family -replace '[^A-Za-z0-9]', '')
     if ($Source['Ltsc']) { $label += 'LTSC' }
@@ -1876,12 +2096,33 @@ function Get-MicrosoftIsoItem {
         Name         = 'MS-{0}-{1}' -f $label, $name
         Size         = $length
         Sha1         = $null
+        Sha256       = $null
         QuickXorHash = $null
         DownloadUrl  = $final.AbsoluteUri
         Modified     = $null
         Listed       = Get-Date
         Source       = 'Microsoft'
+        Build        = $build
+        Revision     = $level
+        Note         = $null
     }
+}
+
+function Get-MicrosoftItemOrder {
+    # Microsoft's offers for a machine, the one to fetch first. Pure. An offer is what one
+    # source has: Rank (the kind of image, Get-MicrosoftSourceRank), Build and Revision (its
+    # update level; -1 when it is not known). Offers that cannot repair the machine are left
+    # out. The kind the machine needs comes first, then the image closest to the machine's
+    # update level (Get-RepairImageFit), then the order they were given in. With -CloserThan,
+    # the rank of an image that is already at hand, only offers closer than that are returned.
+    param($Platform, [object[]]$Offer = @(), [int]$CloserThan = -1)
+    $ranked = for ($i = 0; $i -lt $Offer.Count; $i++) {
+        $fit = Get-RepairImageFit -Platform $Platform -Build $Offer[$i].Build -Revision $Offer[$i].Revision
+        if ($fit.Level -ge 9) { continue }
+        if ($CloserThan -ge 0 -and $fit.Rank -ge $CloserThan) { continue }
+        [pscustomobject]@{ Kind = [int]$Offer[$i].Rank; Fit = $fit.Rank; Index = $i; Offer = $Offer[$i] }
+    }
+    @($ranked | Sort-Object Kind, Fit, Index | ForEach-Object { $_.Offer })
 }
 
 function Resolve-MicrosoftImage {
@@ -1891,65 +2132,98 @@ function Resolve-MicrosoftImage {
     #   Windows 10 and 11: the install ESD for this edition, language and architecture. DISM
     #                      repairs from the ESD directly; no ISO is needed.
     #   Server and LTSC:   the Evaluation Center ISO.
+    # Every source of a kind is first asked what it has (a catalog or a link is read; no image
+    # is downloaded for that), and the image closest to the machine's update level is the one
+    # that is fetched (Get-MicrosoftItemOrder). -CloserThan is the fit of an image that is
+    # already at hand: then an image is fetched only if it is closer than that one.
     # If Microsoft can't be reached there is nothing to fall back on here: the images already
-    # in the work folder were tried before this (Resolve-LocalImage).
-    param($Platform)
+    # in the work folder were looked at before this (Resolve-LocalImage).
+    param($Platform, $CloserThan)
 
     $sources = @(Get-MicrosoftSource -Platform $Platform)
     if (-not $sources) {
         Write-Info ('Microsoft offers no direct download for {0} {1} ({2}).' -f $Platform.Family, $Platform.Release, $Platform.Architecture) Yellow
         return $null
     }
+    $limit = if ($CloserThan) { [int]$CloserThan.Rank } else { -1 }
+    $offered = $false
+    $closer = $false
 
-    foreach ($source in $sources) {
-        $item = $null
-        Set-UiProgress -Activity 'Looking for a repair image' -Status ('Asking Microsoft for {0} build {1}' -f $source.Family, $source.Build)
-        try {
-            if ($source.Kind -eq 'Catalog') {
-                Write-Info ('Reading Microsoft''s {0} catalog (build {1})...' -f $source.Family, $source.Build)
-                $item = Get-MicrosoftCatalogItem -Source $source -Platform $Platform
+    # One kind of image after the other (an LTSC machine: its LTSC ISO before the ordinary
+    # images), so that a kind is asked about only when the one before it gave no image
+    foreach ($kind in @($sources | ForEach-Object { Get-MicrosoftSourceRank -Source $_ -Platform $Platform } | Sort-Object -Unique)) {
+        $offers = @()
+        foreach ($source in @($sources | Where-Object { (Get-MicrosoftSourceRank -Source $_ -Platform $Platform) -eq $kind })) {
+            $item = $null
+            Set-UiProgress -Activity 'Looking for a repair image' -Status ('Asking Microsoft for {0} build {1}' -f $source.Family, $source.Build)
+            try {
+                if ($source.Kind -eq 'Service') {
+                    Write-Info ('Asking Microsoft''s update service for its current {0} image...' -f $source.Family)
+                    $item = Get-MicrosoftCatalogItem -Source $source -Platform $Platform
+                }
+                elseif ($source.Kind -eq 'Catalog') {
+                    Write-Info ('Reading Microsoft''s {0} catalog (build {1})...' -f $source.Family, $source.Build)
+                    $item = Get-MicrosoftCatalogItem -Source $source -Platform $Platform
+                }
+                else {
+                    Write-Info ('Checking Microsoft''s evaluation ISO for {0}...' -f $source.Family)
+                    $item = Get-MicrosoftIsoItem -Source $source
+                }
             }
-            else {
-                Write-Info ('Checking Microsoft''s evaluation ISO for {0}...' -f $source.Family)
-                $item = Get-MicrosoftIsoItem -Source $source
+            catch {
+                Write-Info ('Could not read it: {0}' -f $_.Exception.Message) Yellow
+                continue
             }
+            if (-not $item) {
+                Write-Info ('It has no image for {0} {1}.' -f $Platform.EditionID, $Platform.Architecture) Yellow
+                continue
+            }
+            $build = if ($item.Build -gt 0) { [int]$item.Build } else { [int]$source.Build }
+            $fit = Get-RepairImageFit -Platform $Platform -Build $build -Revision $item.Revision
+            Write-Info ('Microsoft image: {0}, {1}: {2}' -f $item.Name, (Format-Size $item.Size), $fit.Text)
+            $offers += [pscustomobject]@{ Rank = $kind; Build = $build; Revision = [int]$item.Revision; Item = $item; Source = $source }
         }
-        catch {
-            Write-Info ('Could not read it: {0}' -f $_.Exception.Message) Yellow
-            continue
-        }
-        if (-not $item) {
-            Write-Info ('It has no image for {0} {1}.' -f $Platform.EditionID, $Platform.Architecture) Yellow
-            continue
-        }
+        Set-UiProgress -Done
+        if ($offers) { $offered = $true }
 
-        Write-Info ('Microsoft image: {0}, {1}' -f $item.Name, (Format-Size $item.Size))
-        if ($source.Kind -eq 'Iso' -and $Platform.Language -ne 'en-us') {
-            Write-Info ('The evaluation ISO is English; files specific to {0} come from Windows Update.' -f $Platform.Language) Yellow
-        }
-        $destination = Join-Path $WorkFolder $item.Name
-        $ready = $false
-        if ($item.Sha1) {
-            $ready = Test-LocalCopy -Path $destination -Item $item
-            if ($ready) { Write-SourceRecord -File $destination -Item $item }
-        }
-        elseif (Test-Path -LiteralPath $destination) {
-            # Microsoft publishes no hash for this one: the copy must still have the SHA1 that
-            # was recorded when it was downloaded, and the size Microsoft reports now
-            $record = Read-SourceRecord -File $destination
-            if ($record -and $record.Sha1 -and $record.Size -eq $item.Size) {
-                $ready = Test-LocalCopy -Path $destination -Item $record -Recorded
+        $ordered = @(Get-MicrosoftItemOrder -Platform $Platform -Offer $offers -CloserThan $limit)
+        if ($ordered) { $closer = $true }
+        foreach ($offer in $ordered) {
+            $item = $offer.Item
+            if ($offers.Count -gt 1) {
+                Write-Info ('Of what Microsoft has, {0} is the closest to this machine.' -f $item.Name)
             }
-            else {
-                Write-Info ('{0} has no download record or differs from Microsoft''s copy.' -f $item.Name) Yellow
+            if ($item.Note) { Write-Info $item.Note Yellow }
+            if ($offer.Source.Kind -eq 'Iso' -and $Platform.Language -ne 'en-us') {
+                Write-Info ('The evaluation ISO is English; files specific to {0} come from Windows Update.' -f $Platform.Language) Yellow
             }
-        }
+            $destination = Join-Path $WorkFolder $item.Name
+            $ready = $false
+            if (Get-ExpectedHash $item) {
+                $ready = Test-LocalCopy -Path $destination -Item $item
+                if ($ready) { Write-SourceRecord -File $destination -Item $item }
+            }
+            elseif (Test-Path -LiteralPath $destination) {
+                # Microsoft publishes no hash for this one: the copy must still have the SHA1 that
+                # was recorded when it was downloaded, and the size Microsoft reports now
+                $record = Read-SourceRecord -File $destination
+                if ($record -and $record.Sha1 -and $record.Size -eq $item.Size) {
+                    $ready = Test-LocalCopy -Path $destination -Item $record -Recorded
+                }
+                else {
+                    Write-Info ('{0} has no download record or differs from Microsoft''s copy.' -f $item.Name) Yellow
+                }
+            }
 
-        if (-not $ready -and -not (Request-Download -Item $item -Destination $destination)) {
-            if ($DownloadPlanned) { return $null }
-            continue
+            if (-not $ready -and -not (Request-Download -Item $item -Destination $destination)) {
+                if ($DownloadPlanned) { return $null }
+                continue
+            }
+            if (Test-RepairSource -Path $destination -Platform $Platform) { return $destination }
         }
-        if (Test-RepairSource -Path $destination -Platform $Platform) { return $destination }
+    }
+    if ($offered -and -not $closer -and $limit -ge 0) {
+        Write-Info 'Microsoft has no image that is closer to this machine than the one in the work folder.'
     }
     return $null
 }
@@ -1958,28 +2232,47 @@ function Resolve-RepairIso {
     # The repair source for DISM: a verified local ISO or install image, or $null (the caller
     # then repairs from Windows Update). The places are tried in Get-RepairSourceOrder's order:
     # -IsoPath, the work folder, a download from Microsoft, a download from the ISO share.
+    # An image given with -IsoPath is taken as it is. Of the others, an image of the machine's
+    # own release ends the search. One of another release is kept while the next place is asked
+    # for a closer one, and it is used when no place has one (Get-ImageDecision): so the 24H2
+    # image an earlier version left in the work folder gives way to Microsoft's image for 26H2.
     param($Platform)
 
     $order = @(Get-RepairSourceOrder -HasIsoPath ([bool]$IsoPath) -NoMicrosoft ([bool]$NoMicrosoftDownload) -ShareUrl $IsoShareUrl)
     if ($NoMicrosoftDownload) { Write-Info '-NoMicrosoftDownload: Microsoft is left out as a download source.' }
+    $kept = $null
     for ($i = 0; $i -lt $order.Count; $i++) {
         $place = $order[$i]
+        $more = $i + 1 -lt $order.Count
+        $next = if ($more) { $RepairSourceNames[$order[$i + 1]] } else { 'Windows Update' }
+        $held = $null
+        if ($kept) { $held = $kept.Fit }
         $found = $null
         if ($place -eq 'Given') {
             if (-not (Test-Path -LiteralPath $IsoPath)) { throw ('-IsoPath not found: {0}' -f $IsoPath) }
             $given = (Resolve-Path -LiteralPath $IsoPath).ProviderPath
             Write-Info ('Checking the image given with -IsoPath: {0}' -f $given)
-            if (Test-RepairSource -Path $given -Platform $Platform) { $found = $given }
+            if (Test-RepairSource -Path $given -Platform $Platform) { return $given }
         }
         elseif ($place -eq 'Local') { $found = Resolve-LocalImage -Platform $Platform }
-        elseif ($place -eq 'Microsoft') { $found = Resolve-MicrosoftImage -Platform $Platform }
+        elseif ($place -eq 'Microsoft') { $found = Resolve-MicrosoftImage -Platform $Platform -CloserThan $held }
         elseif ($place -eq 'Share') { $found = Resolve-ShareIso -Platform $Platform }
 
-        if ($found) { return $found }
+        if ($found) {
+            $fit = Get-ImageFit -Path $found -Platform $Platform
+            $decision = Get-ImageDecision -Fit $fit -HeldFit $held -MorePlaces $more
+            if (-not $decision.Held) { $kept = [pscustomobject]@{ Path = $found; Fit = $fit } }
+            if ($decision.Action -eq 'Use') { return $kept.Path }
+            Write-Info ('{0} is build {1}, {2}. Asking {3} for a closer one.' -f (Split-Path $found -Leaf), $fit.Image, $fit.Text, $next) Yellow
+            continue
+        }
         # Under -WhatIf, a download that a real run would make ends the search: it is the answer
         if ($DownloadPlanned) { return $null }
-        $next = if ($i + 1 -lt $order.Count) { $RepairSourceNames[$order[$i + 1]] } else { 'Windows Update' }
-        Write-Info ('No usable image from {0}; trying {1}.' -f $RepairSourceNames[$place], $next) Yellow
+        if (-not $kept) { Write-Info ('No usable image from {0}; trying {1}.' -f $RepairSourceNames[$place], $next) Yellow }
+    }
+    if ($kept) {
+        Write-Info ('No closer image could be had; using {0}.' -f (Split-Path $kept.Path -Leaf)) Yellow
+        return $kept.Path
     }
     return $null
 }
@@ -2044,7 +2337,44 @@ function Select-InstallImage {
         Name         = $pick.ImageName
         EditionId    = $pick.EditionId
         Build        = ([version]$pick.Version).Build
+        Revision     = ([version]$pick.Version).Revision
         ExactEdition = (Get-EditionFamily $pick.EditionId) -eq $wanted
+    }
+}
+
+function Get-DismSourceRefusal {
+    # What DISM's own log says when DISM did not take the source it was given: the error code,
+    # as in 0x8007007b, or $null. Pure: the log's lines are given. DISM does not fail then. It
+    # notes "CBS AddSource failed with HRESULT=..." as a warning in dism.log and repairs with
+    # no source at all, so the log is the only place that tells. Lines from before $Since are
+    # not looked at (a line of the log begins with the local time: 2026-12-15 00:10:58, ...).
+    param([string[]]$Line = @(), [datetime]$Since = [datetime]::MinValue)
+    $from = $Since.ToString('yyyy-MM-dd HH:mm:ss')
+    foreach ($one in $Line) {
+        if ($one -notmatch '^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),') { continue }
+        if ([string]::CompareOrdinal($Matches[1], $from) -lt 0) { continue }
+        if ($one -match 'CBS AddSource failed with HRESULT=(0x[0-9A-Fa-f]+)') { return $Matches[1].ToLowerInvariant() }
+    }
+    return $null
+}
+
+function Read-DismLogTail {
+    # The last lines of DISM's log (its last 4 MB), read while DISM may still have the file
+    # open; nothing when it cannot be read
+    $path = Join-Path $env:windir 'Logs\DISM\dism.log'
+    try {
+        $stream = New-Object IO.FileStream($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        try {
+            if ($stream.Length -gt 4MB) { $null = $stream.Seek(-4MB, [IO.SeekOrigin]::End) }
+            $reader = New-Object IO.StreamReader($stream)
+            $text = $reader.ReadToEnd()
+        }
+        finally { $stream.Dispose() }
+        return @($text -split "`r?`n")
+    }
+    catch {
+        Write-Verbose ('DISM''s log could not be read: {0}' -f $_.Exception.Message)
+        return @()
     }
 }
 
@@ -2138,24 +2468,38 @@ function Invoke-ComponentRepair {
             $kind = $install.Kind
 
             $image = Select-InstallImage -ImageFile $imageFile -Platform $Platform
+            $fit = Get-RepairImageFit -Platform $Platform -Build $image.Build -Revision $image.Revision
             Write-BoxedText -Title 'REPAIR SOURCE' -Messages @(
                 ('Source:  {0}' -f $where),
-                ('Image:   {0} {1} (index {2})' -f $kind, $image.Name, $image.Index),
-                ('Machine: {0}, build {1}' -f $Platform.EditionID, $Platform.Build)
+                ('Image:   {0} {1} (index {2}), build {3}' -f $kind, $image.Name, $image.Index, $fit.Image),
+                ('Machine: {0}, build {1}' -f $Platform.EditionID, $fit.Machine)
             ) -ForegroundColor White
             if (-not $image.ExactEdition) {
                 Write-Info ('The source has no {0} image; using {1}.' -f $Platform.EditionID, $image.EditionId) Yellow
                 $notes += ('edition fallback {0}' -f $image.EditionId)
             }
-            if ($image.Build -ne $Platform.Build) {
-                Write-Info ('The source is build {0} and this machine is {1}; files changed by later updates come from Windows Update.' -f $image.Build, $Platform.Build) Yellow
+            if ($fit.Level -eq 0) {
+                Write-Info 'The image is at this machine''s own update level.' Green
+            }
+            else {
+                Write-Info ('The image is build {0} and this machine is {1}; files that differ between the two come from Windows Update.' -f $fit.Image, $fit.Machine) Yellow
             }
 
-            $source = '/Source:{0}:{1}:{2}' -f $kind, $imageFile, $image.Index
+            # "wim:" is the one prefix DISM knows for an image file, and it is the one for an
+            # install.esd too. Given "esd:", DISM takes the whole argument for the name of a
+            # folder, cannot open it, says so in its own log only and repairs with no source at
+            # all: that is how every repair "from" an ESD ran up to 2026.12.14.1.
+            $source = '/Source:wim:{0}:{1}' -f $imageFile, $image.Index
+            $asked = Get-Date
             $code = Invoke-Native -FilePath 'dism.exe' -ArgumentList @('/Online', '/Cleanup-Image', '/RestoreHealth', $source, '/LimitAccess') -Activity ('Repairing the component store from {0}' -f (Split-Path $iso -Leaf))
+            $refusal = Get-DismSourceRefusal -Line (Read-DismLogTail) -Since $asked
+            if ($refusal) {
+                Write-WarningBox ('DISM did not take {0} as its source ({1}); it ran without one.' -f (Split-Path $iso -Leaf), $refusal)
+                $notes += ('DISM did not take {0} as its source' -f (Split-Path $iso -Leaf))
+            }
             if ($code -eq 0 -or $code -eq 3010) {
                 $repaired = $true
-                $notes += ('repaired from {0} index {1}' -f (Split-Path $iso -Leaf), $image.Index)
+                if (-not $refusal) { $notes += ('repaired from {0} index {1}' -f (Split-Path $iso -Leaf), $image.Index) }
             }
             else {
                 Write-WarningBox ('DISM could not repair everything from {0} (exit code 0x{1:X8}).' -f (Split-Path $iso -Leaf), $code)

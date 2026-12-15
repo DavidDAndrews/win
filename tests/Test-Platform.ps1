@@ -14,7 +14,7 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
@@ -23,11 +23,11 @@ foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSecon
 
 $cases = @(
     @{ T = 'W11 26H2 ARM64 Pro';      F = @{ Build = 26300; ProductType = 1; EditionID = 'Professional'; Architecture = 'ARM64'; Release = '26H2'; BuildLabEx = '26100.1.arm64fre.ge_release.240331-1435' }
-       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-26H2-Arm64.iso'; Src = 'Catalog 26100' }
+       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-26H2-Arm64.iso'; Src = 'Service 26100, Catalog 26100' }
     @{ T = 'W11 25H2 x64 Home';       F = @{ Build = 26200; ProductType = 1; EditionID = 'Core'; Release = '25H2'; BuildLabEx = '26100.1.amd64fre.ge_release.240331-1435' }
-       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-25H2.iso'; Src = 'Catalog 26100' }
+       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-25H2.iso'; Src = 'Service 26100, Catalog 26100' }
     @{ T = 'W11 24H2 x64 Ent';        F = @{ Build = 26100; ProductType = 1; EditionID = 'Enterprise'; Release = '24H2'; BuildLabEx = '26100.1.amd64fre.ge_release.240331-1435' }
-       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-24H2.iso'; Src = 'Catalog 26100' }
+       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-24H2.iso'; Src = 'Service 26100, Catalog 26100' }
     @{ T = 'W11 23H2 x64 Pro';        F = @{ Build = 22631; ProductType = 1; EditionID = 'Professional'; Release = '23H2'; BuildLabEx = '22621.1.amd64fre.ni_release.220506-1250' }
        Family = 'Windows 11'; Base = 22621; Max = 22635; Iso = 'W11-23H2.iso'; Src = 'Catalog 22631, Catalog 22621' }
     @{ T = 'W11 22H2 x64 Pro';        F = @{ Build = 22621; ProductType = 1; EditionID = 'Professional'; Release = '22H2'; BuildLabEx = '22621.1.amd64fre.ni_release.220506-1250' }
@@ -35,9 +35,9 @@ $cases = @(
     @{ T = 'W11 21H2 x64 Pro';        F = @{ Build = 22000; ProductType = 1; EditionID = 'Professional'; Release = '21H2'; BuildLabEx = '22000.1.amd64fre.co_release.210604-1628' }
        Family = 'Windows 11'; Base = 22000; Max = 22000; Iso = 'W11-21H2.iso'; Src = 'Catalog 22000' }
     @{ T = 'W11 LTSC 2024 x64';       F = @{ Build = 26100; ProductType = 1; EditionID = 'EnterpriseS'; Release = '24H2'; BuildLabEx = '26100.1.amd64fre.ge_release.240331-1435' }
-       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-LTSC2024*.iso or W11-24H2.iso'; Src = 'Iso 26100 LTSC, Iso 26100 LTSC IoT, Catalog 26100'; Variants = 'LTSC 2024' }
+       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-LTSC2024*.iso or W11-24H2.iso'; Src = 'Iso 26100 LTSC, Iso 26100 LTSC IoT, Service 26100, Catalog 26100'; Variants = 'LTSC 2024' }
     @{ T = 'W11 IoT LTSC 2024 ARM64'; F = @{ Build = 26100; ProductType = 1; EditionID = 'IoTEnterpriseS'; Architecture = 'ARM64'; Release = '24H2'; BuildLabEx = '26100.1.arm64fre.ge_release.240331-1435' }
-       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-LTSC2024*-Arm64.iso or W11-24H2-Arm64.iso'; Src = 'Catalog 26100'; Variants = 'LTSC 2024, IoT' }
+       Family = 'Windows 11'; Base = 26100; Max = 26999; Iso = 'W11-LTSC2024*-Arm64.iso or W11-24H2-Arm64.iso'; Src = 'Service 26100, Catalog 26100'; Variants = 'LTSC 2024, IoT' }
     @{ T = 'W10 22H2 x64 Pro';        F = @{ Build = 19045; ProductType = 1; EditionID = 'Professional'; Release = '22H2'; BuildLabEx = '19041.1.amd64fre.vb_release.191206-1406' }
        Family = 'Windows 10'; Base = 19041; Max = 19045; Iso = 'W10*-22H2.iso'; Src = 'Catalog 19045' }
     @{ T = 'W10 22H2 x86 Home';       F = @{ Build = 19045; ProductType = 1; EditionID = 'Core'; Architecture = 'x86'; Release = '22H2'; BuildLabEx = '19041.1.x86fre.vb_release.191206-1406' }
@@ -144,6 +144,183 @@ foreach ($l in @(
     if ($got -ne $l.Want) { $bad++; 'FAIL local order {0}: {1} <> {2}' -f $l.T, $got, $l.Want } else { 'ok   local order {0,-26} {1}' -f $l.T, $got }
 }
 if (@(Get-LocalImageOrder -Files @() -Pattern @()).Count -ne 0) { $bad++; 'FAIL local order of an empty folder is not empty' } else { 'ok   local order of an empty folder is empty' }
+
+# How close an image is to a machine (Get-RepairImageFit): DISM takes a damaged file from an
+# image only when the image holds that very version of it, so the machine's own update level
+# is the best there is, then its own release, then another release of the same code base. The
+# case that started this: a machine at 26300.10251 was given the 24H2 image of June 2025.
+$w26 = Resolve-PlatformProfile -Build 26300 -UBR 10251 -EditionID Professional -Release '26H2' -BuildLabEx '26100.1.amd64fre.ge_release.240331-1435'
+$w26arm = Resolve-PlatformProfile -Build 26300 -UBR 10251 -EditionID Professional -Architecture ARM64 -Release '26H2' -BuildLabEx '26100.1.arm64fre.ge_release.240331-1435'
+$w25 = Resolve-PlatformProfile -Build 26200 -UBR 10251 -EditionID Core -Release '25H2' -BuildLabEx '26100.1.amd64fre.ge_release.240331-1435'
+$w24 = Resolve-PlatformProfile -Build 26100 -UBR 4400 -EditionID Enterprise -Release '24H2' -BuildLabEx '26100.1.amd64fre.ge_release.240331-1435'
+$ltsc = Resolve-PlatformProfile -Build 26100 -UBR 4349 -EditionID EnterpriseS -Release '24H2' -BuildLabEx '26100.1.amd64fre.ge_release.240331-1435'
+$s22 = Resolve-PlatformProfile -Build 20348 -UBR 6019 -ProductType 3 -EditionID ServerStandard -InstallationType Server -BuildLabEx '20348.1.amd64fre.fe_release.210507-1500'
+$w7 = Resolve-PlatformProfile -Build 7601 -EditionID Professional -BuildLabEx '7601.24214.amd64fre.win7sp1_ldr.180801-1700'
+foreach ($f in @(
+        @{ T = '26H2 machine, the 26300.10251 image'; P = $w26; B = 26300; R = 10251; Level = 0; Distance = 0; Image = '26300.10251'; Machine = '26300.10251'; Says = 'own update level' }
+        @{ T = '26H2 machine, the 24H2 image of 2025'; P = $w26; B = 26100; R = 4349; Level = 2; Distance = 5902; Image = '26100.4349'; Says = 'another release of this machine''s Windows \(26300\.10251\)' }
+        @{ T = '26H2 machine, the 26300.9457 image'; P = $w26; B = 26300; R = 9457; Level = 1; Distance = 794; Says = 'this machine''s release at another update level \(the machine is at 10251\)' }
+        @{ T = '26H2 machine, a 26100.10251 image'; P = $w26; B = 26100; R = 10251; Level = 0; Distance = 0 }
+        @{ T = '25H2 machine, the 26300.10251 image'; P = $w25; B = 26300; R = 10251; Level = 0; Distance = 0; Machine = '26200.10251' }
+        @{ T = '24H2 machine, the 24H2 image'; P = $w24; B = 26100; R = 4349; Level = 1; Distance = 51 }
+        @{ T = '24H2 machine, the 26H2 image'; P = $w24; B = 26300; R = 10251; Level = 2; Distance = 5851 }
+        @{ T = '26H2 machine, a 23H2 image'; P = $w26; B = 22631; R = 2861; Level = 9; Says = 'not this machine''s Windows' }
+        @{ T = '26H2 machine, update level not known'; P = $w26; B = 26300; R = -1; Level = 1; Distance = -1; Image = '26300'; Says = '^this machine''s release$' }
+        @{ T = 'Server 2022, its evaluation ISO'; P = $s22; B = 20348; R = 587; Level = 1; Distance = 5432 }
+        @{ T = 'Windows 7, no update level'; P = $w7; B = 7601; R = 17514; Level = 1; Distance = -1; Machine = '7601' }
+    )) {
+    $fit = Get-RepairImageFit -Platform $f.P -Build $f.B -Revision $f.R
+    $problems = @()
+    if ($fit.Level -ne $f.Level) { $problems += "level $($fit.Level) <> $($f.Level)" }
+    if ($f.ContainsKey('Distance') -and $fit.Distance -ne $f.Distance) { $problems += "distance $($fit.Distance) <> $($f.Distance)" }
+    if ($f.ContainsKey('Image') -and $fit.Image -ne $f.Image) { $problems += "image '$($fit.Image)' <> '$($f.Image)'" }
+    if ($f.ContainsKey('Machine') -and $fit.Machine -ne $f.Machine) { $problems += "machine '$($fit.Machine)' <> '$($f.Machine)'" }
+    if ($f.ContainsKey('Says') -and $fit.Text -notmatch $f.Says) { $problems += "text '$($fit.Text)'" }
+    if ($problems) { $bad++; 'FAIL fit {0}: {1}' -f $f.T, ($problems -join '; ') }
+    else { 'ok   fit {0,-38} level {1}, {2}' -f $f.T, $fit.Level, $fit.Text }
+}
+# the rank puts them in order, the closest first
+$ranks = @(@(@(26300, 10251), @(26300, 9457), @(26300, -1), @(26200, 6584), @(26100, 4349), @(22631, 2861)) | ForEach-Object { (Get-RepairImageFit -Platform $w26 -Build $_[0] -Revision $_[1]).Rank })
+if ((@($ranks | Sort-Object) -join ',') -ne ($ranks -join ',') -or @($ranks | Sort-Object -Unique).Count -ne $ranks.Count) { $bad++; 'FAIL fit ranks are not in order: {0}' -f ($ranks -join ', ') }
+else { 'ok   fit ranks: own level, own release, level not known, a nearer and a further other release, another Windows' }
+
+# What is done with the image a place has come up with (Get-ImageDecision): one of the machine's
+# own release is taken; one of another release is held while a place is left to ask
+$fit0 = Get-RepairImageFit -Platform $w26 -Build 26300 -Revision 10251
+$fit1 = Get-RepairImageFit -Platform $w26 -Build 26300 -Revision 9457
+$fit2 = Get-RepairImageFit -Platform $w26 -Build 26100 -Revision 4349
+$fit2near = Get-RepairImageFit -Platform $w26 -Build 26200 -Revision 6584
+foreach ($d in @(
+        @{ T = 'the machine''s own update level'; Fit = $fit0; Held = $null; More = $true; Want = 'Use, the new one' }
+        @{ T = 'the machine''s own release'; Fit = $fit1; Held = $null; More = $true; Want = 'Use, the new one' }
+        @{ T = 'another release, a place left to ask'; Fit = $fit2; Held = $null; More = $true; Want = 'Hold, the new one' }
+        @{ T = 'another release, no place left'; Fit = $fit2; Held = $null; More = $false; Want = 'Use, the new one' }
+        @{ T = 'a closer one after one that was held'; Fit = $fit0; Held = $fit2; More = $true; Want = 'Use, the new one' }
+        @{ T = 'a further one, no place left'; Fit = $fit2; Held = $fit2near; More = $false; Want = 'Use, the held one' }
+        @{ T = 'a further one, a place left'; Fit = $fit2; Held = $fit2near; More = $true; Want = 'Hold, the held one' }
+        @{ T = 'one as close as the held one'; Fit = $fit2; Held = $fit2; More = $false; Want = 'Use, the held one' }
+    )) {
+    $decision = Get-ImageDecision -Fit $d.Fit -HeldFit $d.Held -MorePlaces $d.More
+    $got = '{0}, the {1} one' -f $decision.Action, $(if ($decision.Held) { 'held' } else { 'new' })
+    if ($got -ne $d.Want) { $bad++; 'FAIL decision {0}: {1} <> {2}' -f $d.T, $got, $d.Want } else { 'ok   decision {0,-38} {1}' -f $d.T, $got }
+}
+
+# Which of Microsoft's offers is fetched (Get-MicrosoftItemOrder): the kind the machine needs
+# first, then the closest to its update level; what cannot repair it is left out, and with an
+# image already at hand only a closer one counts
+$fromService = [pscustomobject]@{ Rank = 2; Build = 26300; Revision = 10251; Name = 'service' }
+$fromFixed = [pscustomobject]@{ Rank = 2; Build = 26100; Revision = 4349; Name = 'fixed' }
+$fromLtsc = [pscustomobject]@{ Rank = 0; Build = 26100; Revision = 1742; Name = 'ltsc' }
+$fromOther = [pscustomobject]@{ Rank = 2; Build = 22631; Revision = 2861; Name = 'other' }
+$twin = [pscustomobject]@{ Rank = 2; Build = 26100; Revision = 4349; Name = 'twin' }
+foreach ($o in @(
+        @{ T = '26H2 machine at 10251'; P = $w26; Offer = @($fromFixed, $fromService); Want = 'service, fixed' }
+        @{ T = '26H2 on ARM64 at 10251'; P = $w26arm; Offer = @($fromFixed, $fromService); Want = 'service, fixed' }
+        @{ T = '25H2 machine at 10251'; P = $w25; Offer = @($fromFixed, $fromService); Want = 'service, fixed' }
+        @{ T = '24H2 machine at 4400'; P = $w24; Offer = @($fromService, $fromFixed); Want = 'fixed, service' }
+        @{ T = 'another Windows is left out'; P = $w26; Offer = @($fromOther, $fromFixed); Want = 'fixed' }
+        @{ T = 'LTSC: its own ISO first'; P = $ltsc; Offer = @($fromService, $fromFixed, $fromLtsc); Want = 'ltsc, fixed, service' }
+        @{ T = 'equally close: as they were given'; P = $w26; Offer = @($twin, $fromFixed); Want = 'twin, fixed' }
+        @{ T = 'the 24H2 image at hand'; P = $w26; Offer = @($fromFixed, $fromService); Closer = $fit2.Rank; Want = 'service' }
+        @{ T = 'the 26300.9457 image at hand'; P = $w26; Offer = @($fromFixed, $fromService); Closer = $fit1.Rank; Want = 'service' }
+        @{ T = 'the machine''s own level at hand'; P = $w26; Offer = @($fromFixed, $fromService); Closer = $fit0.Rank; Want = '' }
+        @{ T = 'nothing offered'; P = $w26; Offer = @(); Want = '' }
+    )) {
+    $arguments = @{ Platform = $o.P; Offer = $o.Offer }
+    if ($o.ContainsKey('Closer')) { $arguments['CloserThan'] = $o.Closer }
+    $got = @(Get-MicrosoftItemOrder @arguments | ForEach-Object { $_.Name }) -join ', '
+    if ($got -ne $o.Want) { $bad++; 'FAIL offers {0}: {1} <> {2}' -f $o.T, $got, $o.Want } else { 'ok   offers {0,-38} {1}' -f $o.T, $(if ($got) { $got } else { '(none)' }) }
+}
+
+# What the update service answers when it is asked for the Media Creation Tool's catalog
+# (ConvertFrom-CatalogAnswer): where the catalog is, its size and its SHA256
+$digest = [Convert]::ToBase64String([byte[]](0..31))
+$hex = -join (0..31 | ForEach-Object { '{0:x2}' -f $_ })
+$place = '{{"FileName":"products.cab","Size":43153,"Language":null,"Digest":"{0}","ContentType":"Metadata","Url":"{1}"}}'
+$url = 'http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/3bfd2a80?P1=1797399777&P2=404'
+foreach ($a in @(
+        @{ T = 'the catalog'; Json = '[{"UpdateIds":["2e292d87"],"FileLocations":[' + ($place -f $digest, $url) + ']}]'; Want = "$url|43153|$hex" }
+        @{ T = 'the second place when the first is no address'; Json = '[{"FileLocations":[' + ($place -f $digest, 'ftp://example.com/x') + ',' + ($place -f $digest, $url) + ']}]'; Want = "$url|43153|$hex" }
+        @{ T = 'no catalog offered'; Json = '[]'; Want = '' }
+        @{ T = 'an answer without a file'; Json = '[{"UpdateIds":["2e292d87"]}]'; Want = '' }
+        @{ T = 'a hash that is not a SHA256'; Json = '[{"FileLocations":[' + ($place -f 'AAECAw==', $url) + ']}]'; Want = '' }
+        @{ T = 'a hash that is not base64'; Json = '[{"FileLocations":[' + ($place -f '***', $url) + ']}]'; Want = '' }
+        @{ T = 'not JSON'; Json = '<html>Service unavailable</html>'; Want = '' }
+        @{ T = 'nothing'; Json = ''; Want = '' }
+    )) {
+    $where = ConvertFrom-CatalogAnswer -Json $a.Json
+    $got = if ($where) { '{0}|{1}|{2}' -f $where.Url, $where.Size, $where.Sha256 } else { '' }
+    if ($got -ne $a.Want) { $bad++; 'FAIL answer {0}: {1} <> {2}' -f $a.T, $got, $a.Want } else { 'ok   answer {0,-46} {1}' -f $a.T, $(if ($got) { 'address, size and hash' } else { 'no catalog' }) }
+}
+
+# Which file of a catalog is this machine's (Select-CatalogItem): architecture, edition and
+# language, with the build and update level its name gives. The update service's catalog gives
+# a SHA256 for each file, the catalogs at a fixed address a SHA1.
+function Get-TestCatalog([string]$Hash, [object[]]$Rows) {
+    $files = foreach ($r in $Rows) {
+        '<File id=""><FileName>{0}</FileName><LanguageCode>{1}</LanguageCode><Edition>{2}</Edition><Architecture>{3}</Architecture><Size>{4}</Size><{5}>{6}</{5}><FilePath>http://dl.delivery.mp.microsoft.com/files/{0}</FilePath></File>' -f $r.N, $r.L, $r.E, $r.A, $r.S, $Hash, $r.H
+    }
+    [xml]('<MCT><Catalogs><Catalog version="2.1"><PublishedMedia id="" release=""><Files>{0}</Files></PublishedMedia></Catalog></Catalogs></MCT>' -f ($files -join ''))
+}
+$stem = '26300.10251.261209-2346.26h2_ge_release_svc_refresh_'
+$current = Get-TestCatalog 'Sha256' @(
+    @{ N = $stem + 'CLIENTCONSUMER_RET_x64FRE_de-de.esd'; L = 'de-de'; E = 'Professional'; A = 'x64'; S = 6500000001; H = 'DE' * 32 }
+    @{ N = $stem + 'CLIENTCONSUMER_RET_A64FRE_en-us.esd'; L = 'en-us'; E = 'Professional'; A = 'ARM64'; S = 6439436127; H = 'A6' * 32 }
+    @{ N = $stem + 'CLIENTCONSUMER_RET_x64FRE_en-us.esd'; L = 'en-us'; E = 'Core'; A = 'x64'; S = 6602654831; H = 'AB' * 32 }
+    @{ N = $stem + 'CLIENTCONSUMER_RET_x64FRE_en-us.esd'; L = 'en-us'; E = 'Professional'; A = 'x64'; S = 6602654831; H = 'AB' * 32 }
+    @{ N = $stem + 'CLIENTBUSINESS_VOL_x64FRE_en-us.esd'; L = 'en-us'; E = 'Enterprise'; A = 'x64'; S = 6462509973; H = 'EE' * 32 }
+)
+$frozen = Get-TestCatalog 'Sha1' @(
+    @{ N = '26100.4349.250607-1500.ge_release_svc_refresh_CLIENTCONSUMER_RET_x64FRE_en-us.esd'; L = 'en-us'; E = 'Professional'; A = 'x64'; S = 4680320173; H = '8CEAB2838F8E90180AC7490E8752157FB05588CB' }
+    @{ N = 'install_x64_en-us.esd'; L = 'en-us'; E = 'Professional'; A = 'x86'; S = 1; H = 'AA' * 20 }
+)
+function Get-TestMachine([string]$Edition = 'Professional', [string]$Architecture = 'AMD64', [string]$Language = 'en-us') {
+    Resolve-PlatformProfile -Build 26300 -UBR 10251 -EditionID $Edition -Architecture $Architecture -Language $Language -BuildLabEx '26100.1.amd64fre.ge_release.240331-1435'
+}
+foreach ($s in @(
+        @{ T = 'Pro x64 en-us'; Xml = $current; P = (Get-TestMachine); Want = 'CONSUMER_RET_x64FRE_en-us|26300.10251|sha256 ' + ('ab' * 32) + '|6602654831|' }
+        @{ T = 'Home x64 en-us'; Xml = $current; P = (Get-TestMachine 'Core'); Want = 'CONSUMER_RET_x64FRE_en-us|26300.10251|sha256 ' + ('ab' * 32) + '|6602654831|' }
+        @{ T = 'Pro ARM64 en-us'; Xml = $current; P = (Get-TestMachine 'Professional' 'ARM64'); Want = 'CONSUMER_RET_A64FRE_en-us|26300.10251|sha256 ' + ('a6' * 32) + '|6439436127|' }
+        @{ T = 'Enterprise x64 en-us'; Xml = $current; P = (Get-TestMachine 'Enterprise'); Want = 'BUSINESS_VOL_x64FRE_en-us|26300.10251|sha256 ' + ('ee' * 32) + '|6462509973|' }
+        @{ T = 'Pro x64 de-de'; Xml = $current; P = (Get-TestMachine 'Professional' 'AMD64' 'de-de'); Want = 'CONSUMER_RET_x64FRE_de-de|26300.10251|sha256 ' + ('de' * 32) + '|6500000001|' }
+        @{ T = 'an edition it does not list'; Xml = $current; P = (Get-TestMachine 'EnterpriseS'); Want = 'CONSUMER_RET_x64FRE_en-us|26300.10251|sha256 ' + ('ab' * 32) + '|6602654831|Microsoft has no EnterpriseS en-us image; using Professional en-us.' }
+        @{ T = 'a language it does not list'; Xml = $current; P = (Get-TestMachine 'Professional' 'AMD64' 'fr-fr'); Want = 'CONSUMER_RET_x64FRE_en-us|26300.10251|sha256 ' + ('ab' * 32) + '|6602654831|Microsoft has no Professional fr-fr image; using Professional en-us.' }
+        @{ T = 'Enterprise in a language it does not list'; Xml = $current; P = (Get-TestMachine 'Enterprise' 'AMD64' 'fr-fr'); Want = 'BUSINESS_VOL_x64FRE_en-us|26300.10251|sha256 ' + ('ee' * 32) + '|6462509973|Microsoft has no Enterprise fr-fr image; using Enterprise en-us.' }
+        @{ T = 'an architecture it does not list'; Xml = $current; P = (Get-TestMachine 'Professional' 'x86'); Want = '' }
+        @{ T = 'the fixed catalog: a SHA1'; Xml = $frozen; P = (Get-TestMachine); Want = 'CONSUMER_RET_x64FRE_en-us|26100.4349|sha1 8ceab2838f8e90180ac7490e8752157fb05588cb|4680320173|' }
+        @{ T = 'a name without a version'; Xml = $frozen; P = (Get-TestMachine 'Professional' 'x86'); Want = 'install_x64_en-us|0.-1|sha1 ' + ('aa' * 20) + '|1|' }
+    )) {
+    $item = Select-CatalogItem -Xml $s.Xml -Platform $s.P
+    $got = ''
+    if ($item) {
+        $hash = if ($item.Sha256) { 'sha256 ' + $item.Sha256 } elseif ($item.Sha1) { 'sha1 ' + $item.Sha1 } else { 'no hash' }
+        $got = '{0}|{1}.{2}|{3}|{4}|{5}' -f ($item.Name -replace '^.*(CONSUMER|BUSINESS)', '$1' -replace '\.esd$', ''), $item.Build, $item.Revision, $hash, $item.Size, $item.Note
+        if ($item.Sha256 -and $item.Sha1) { $got += ' (two hashes)' }
+        if ($item.Source -ne 'Microsoft' -or $item.DownloadUrl -notmatch '^http://dl\.delivery\.mp\.microsoft\.com/files/') { $got += ' (not a Microsoft item)' }
+    }
+    if ($got -ne $s.Want) { $bad++; 'FAIL catalog {0}: {1} <> {2}' -f $s.T, $got, $s.Want } else { 'ok   catalog {0,-42} {1}' -f $s.T, $(if ($item) { '{0} {1}.{2}' -f ($item.Name -replace '^.*_(RET|VOL)_', '' -replace '^install_', ''), $item.Build, $item.Revision } else { 'no image' }) }
+}
+
+# Whether DISM took the source it was given (Get-DismSourceRefusal). It does not fail when it
+# did not: it notes a warning in its own log and repairs without a source. That is how an
+# install.esd given as /Source:ESD:... was never read; DISM knows the prefix wim: only.
+$dismLog = @(
+    '2026-12-15 00:10:53, Info                  DISM   DISM.EXE: Executing command line: "C:\WINDOWS\system32\Dism.exe" /Online /Cleanup-Image /CheckHealth'
+    '2026-12-15 00:10:58, Info                  DISM   DISM.EXE: Executing command line: "C:\WINDOWS\system32\Dism.exe" /Online /Cleanup-Image /RestoreHealth /Source:ESD:C:\Win-Maint\install.esd:6 /LimitAccess'
+    '2026-12-15 00:10:58, Warning               DISM   DISM Package Manager: PID=5472 TID=11112 CBS AddSource failed with HRESULT=0x8007007B! - CDISMPackageManager::Internal_Finalize'
+    '   a line that goes on from the one before it'
+    '2026-12-15 00:11:31, Info                  DISM   DISM Package Manager: PID=5472 TID=11728  Error in operation: The repair content could not be found anywhere. (CBS HRESULT=0x800f0915) - CCbsConUIHandler::Error'
+)
+foreach ($r in @(
+        @{ T = 'a source that was not taken'; Line = $dismLog; Since = [datetime]'2026-12-15 00:10:58'; Want = '0x8007007b' }
+        @{ T = 'the same, asked a moment earlier'; Line = $dismLog; Since = [datetime]'2026-12-15 00:10:40'; Want = '0x8007007b' }
+        @{ T = 'a refusal of an earlier run does not count'; Line = $dismLog; Since = [datetime]'2026-12-15 00:10:59'; Want = '' }
+        @{ T = 'a run whose source was taken'; Line = @($dismLog[0, 1, 4]); Since = [datetime]'2026-12-15 00:10:58'; Want = '' }
+        @{ T = 'an empty log'; Line = @(); Since = [datetime]'2026-12-15 00:10:58'; Want = '' }
+    )) {
+    $got = [string](Get-DismSourceRefusal -Line $r.Line -Since $r.Since)
+    if ($got -ne $r.Want) { $bad++; 'FAIL refusal {0}: {1} <> {2}' -f $r.T, $got, $r.Want } else { 'ok   refusal {0,-44} {1}' -f $r.T, $(if ($got) { $got } else { 'none' }) }
+}
 
 # What the volume step does with each fixed volume: a full check by default (at restart for a
 # volume in use), an online scan with -SkipBootCheck, and a reason for every volume left out

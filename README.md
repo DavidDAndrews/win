@@ -414,16 +414,27 @@ In this order, and every image is checked against the machine (build, architectu
 type) before DISM uses it:
 
 1. **`-IsoPath`**, if you give one (an ISO, or an install `.wim`/`.esd`).
-2. **The work folder** (`C:\Win-Maint`): an ISO or install image that is already there and fits
-   the machine. Nothing is downloaded. An image the script downloaded must still have the size and
-   hash recorded with it; one you copied there yourself gets its SHA1 recorded on first use.
-3. **Microsoft**, if the work folder has none (`-NoMicrosoftDownload` turns this off): the install
-   image from the Media Creation Tool catalogs, with its published SHA1, or the Evaluation Center
-   ISO. The download is resumable, shows a progress bar and is hash verified, and the file is kept
-   in the work folder for later runs.
+2. **The work folder** (`C:\Win-Maint`): an ISO or install image that is already there and is of
+   the machine's own Windows release. Nothing is downloaded. An image the script downloaded must
+   still have the size and hash recorded with it; one you copied there yourself gets its SHA1
+   recorded on first use. An image of another release of the same code base (a 24H2 image on a
+   26H2 machine) is used only when no other place has a closer one.
+3. **Microsoft**, if the work folder has none of the machine's release (`-NoMicrosoftDownload`
+   turns this off): the install image Microsoft's Media Creation Tool would fetch, with its
+   published SHA256 or SHA1, or the Evaluation Center ISO. For Windows 11 24H2 and later that is
+   the current image, which Microsoft builds again with each month's updates; where Microsoft has
+   more than one image, the one closest to the machine's update level is taken. The download is
+   resumable, shows a progress bar and is hash verified, and the file is kept in the work folder
+   for later runs.
 4. **The ISO share**, if Microsoft has no image that fits or can't be reached: a OneDrive folder
    shared by link, if you give one with `-IsoShareUrl` (there is none by default). Downloaded and verified the same way.
 5. **Windows Update**, if there is no image or DISM can't repair everything from it.
+
+How close the image is to the machine matters: DISM takes a damaged file from an image only when
+the image holds that very version of the file, and files change with every monthly update. The
+log says what the image is: at the machine's own update level (build 26300.10251 for a machine at
+26300.10251), of its release at another update level, or of another release. Whatever the image
+does not hold comes from Windows Update.
 
 ISO names the script looks for in the share (in the work folder, a file with one of these names is
 tried before any other image there):
