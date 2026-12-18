@@ -14,9 +14,9 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
-foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids') {
+foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids', '$CleanMgrHandlers') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -823,6 +823,104 @@ $script:said.Clear(); $script:shown.Clear()
 $UpdateBeatSeconds = 0
 Wait-UpdateJob -Job (New-TestJob) -Kind Install -Row $rows
 Test-Update 'the loop: an installation, with a line for the log now and then' 'Installing 1 of 2: First update|  0% after 1 s|  50% after 1 s|Installing 2 of 2: Second update|  10% after 1 s|  100% after 1 s' ((@($script:said) -replace 'after \d+ s', 'after 1 s') -join '|')
+
+# The recycle bins. On a volume with permissions every account has a bin of its own: a
+# folder named after the account's SID in the volume's bin folder. A volume without
+# permissions (FAT, exFAT) keeps one bin for everybody, in the bin folder itself. What is
+# emptied is what Windows put there: $I... (the note about a deleted item) and $R... (the
+# item, a file or a folder). The accounts' folders, desktop.ini and whatever else is
+# there are left. Up to 2026.12.15.2 only the bin of the account a run belongs to was
+# emptied, so a run as SYSTEM left everybody's.
+function Test-Bin([string]$What, [string]$Want, [string]$Got) {
+    if ($Got -ne $Want) { $script:bad++; 'FAIL recycle bins {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   recycle bins {0}' -f $What }
+}
+# Windows' own way to empty a bin (Clear-RecycleBin) is not used. It empties the bin of
+# the account that asks and nobody else's, and for an item it cannot delete it puts up a
+# dialog and waits for an answer, behind the window of a run: on 2026-12-17 a run stood at
+# "Recycle bins" for ten minutes over "Folder Access Denied".
+$shellCalls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Clear-RecycleBin' }, $true))
+Test-Bin 'are not emptied through Windows'' own command, which can stop to ask' '0' ([string]$shellCalls.Count)
+$binMissing = @('Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult' | Where-Object { -not (Get-Command -Name $_ -CommandType Function -ErrorAction SilentlyContinue) })
+foreach ($name in $binMissing) { $bad++; 'FAIL recycle bins: the script has no function {0}' -f $name }
+if (-not $binMissing) {
+    $ada = 'S-1-5-21-1004336348-1177238915-682003330-1001'
+    $ben = 'S-1-5-21-1004336348-1177238915-682003330-1002'
+    function Get-TestBinEntry([string]$Bin, [string]$Name, [double]$Bytes = 0, [switch]$Folder, [switch]$Partial) {
+        [pscustomobject]@{ Bin = $Bin; Name = $Name; Bytes = $Bytes; Folder = [bool]$Folder; Partial = [bool]$Partial }
+    }
+    # A plan in one line: the figures, the words for them, and what is removed (an
+    # account's entries with the last four digits of its SID)
+    function Get-TestBinPlan([object[]]$Entry) {
+        $plan = Get-RecycleBinPlan -Entry $Entry
+        $names = @($plan.Entries | ForEach-Object { $(if ($_.Bin) { $_.Bin.Substring($_.Bin.Length - 4) + '\' } else { '' }) + $_.Name }) -join ' '
+        '{0} item(s), {1} account(s), {2} byte(s), [{3}]: {4}' -f $plan.Items, $plan.Accounts, $plan.Bytes, $plan.What, $names
+    }
+    Test-Bin 'an account''s bin is a folder named after its SID' 'True|True|True|False|False|False|False|False' ((@($ada, 'S-1-5-18', 's-1-5-18', 'S-1-5', 'Stuff', '$RAB12CD', '', ($ada + ' ')) | ForEach-Object { [string](Test-RecycleBinAccount -Name $_) }) -join '|')
+
+    $folders = @((Get-TestBinEntry '' $ada -Folder), (Get-TestBinEntry '' $ben -Folder), (Get-TestBinEntry $ada 'desktop.ini' 129), (Get-TestBinEntry $ben 'desktop.ini' 129))
+    $file = @((Get-TestBinEntry $ada '$IAB12CD.txt' 98), (Get-TestBinEntry $ada '$RAB12CD.txt' 2048))
+    $tree = @((Get-TestBinEntry $ben '$I7XK2QP' 120), (Get-TestBinEntry $ben '$R7XK2QP' (5MB) -Folder))
+    Test-Bin 'nothing there at all' '0 item(s), 0 account(s), 0 byte(s), []: ' (Get-TestBinPlan @())
+    Test-Bin 'only the accounts'' folders and their desktop.ini: nothing to empty' '0 item(s), 0 account(s), 0 byte(s), []: ' (Get-TestBinPlan $folders)
+    Test-Bin 'a deleted file: the item and the note about it are one item' '1 item(s), 1 account(s), 2146 byte(s), [1 item(s) of 1 account(s), 2 KB]: 1001\$IAB12CD.txt 1001\$RAB12CD.txt' (Get-TestBinPlan ($folders + $file))
+    Test-Bin 'every account''s bin, not one; a deleted folder counts with what is in it' ('2 item(s), 2 account(s), {0} byte(s), [2 item(s) of 2 account(s), 5.0 MB]: 1001\$IAB12CD.txt 1001\$RAB12CD.txt 1002\$I7XK2QP 1002\$R7XK2QP' -f (2146 + 120 + 5MB)) (Get-TestBinPlan ($folders + $file + $tree))
+    $loose = @((Get-TestBinEntry $ada '$IQQQQQQ.docx' 100), (Get-TestBinEntry $ada '$RZZZZZZ.docx' 900))
+    Test-Bin 'a note without its item and an item without its note are two items' '2 item(s), 1 account(s), 1000 byte(s), [2 item(s) of 1 account(s), 1 KB]: 1001\$IQQQQQQ.docx 1001\$RZZZZZZ.docx' (Get-TestBinPlan ($folders + $loose))
+    $same = @((Get-TestBinEntry $ada '$RAB12CD.txt' 10), (Get-TestBinEntry $ben '$RAB12CD.txt' 20))
+    Test-Bin 'the same name in two accounts'' bins is two items' '2 item(s), 2 account(s), 30 byte(s), [2 item(s) of 2 account(s), 0 KB]: 1001\$RAB12CD.txt 1002\$RAB12CD.txt' (Get-TestBinPlan $same)
+    $foreign = @(
+        (Get-TestBinEntry $ada 'notes.txt' 500), (Get-TestBinEntry $ada '$Rshort.txt' 500), (Get-TestBinEntry $ada '$XAB12CD.txt' 500),
+        (Get-TestBinEntry '' 'Stuff' -Folder), (Get-TestBinEntry 'Stuff' '$RAB12CD.txt' 500), (Get-TestBinEntry '' 'desktop.ini' 129)
+    )
+    Test-Bin 'what Windows did not put there is left' '1 item(s), 1 account(s), 2146 byte(s), [1 item(s) of 1 account(s), 2 KB]: 1001\$IAB12CD.txt 1001\$RAB12CD.txt' (Get-TestBinPlan ($folders + $foreign + $file))
+    $flat = @((Get-TestBinEntry '' 'desktop.ini' 129), (Get-TestBinEntry '' '$IAB12CD.txt' 98), (Get-TestBinEntry '' '$RAB12CD.txt' 4000), (Get-TestBinEntry '' '$R7XK2QP' 8192 -Folder))
+    Test-Bin 'a volume without permissions keeps one bin for everybody' '2 item(s), 0 account(s), 12290 byte(s), [2 item(s), 12 KB]: $IAB12CD.txt $RAB12CD.txt $R7XK2QP' (Get-TestBinPlan $flat)
+    # An item and the note about it are deleted as a pair, the item first: when the item
+    # cannot go, its note stays, and the owner still sees the item in the Recycle Bin
+    function Get-TestBinPair([object[]]$Entry) {
+        @((Get-RecycleBinPlan -Entry $Entry).Pairs | ForEach-Object { '{0}+{1}' -f $(if ($_.Item) { $_.Item.Name } else { '-' }), $(if ($_.Note) { $_.Note.Name } else { '-' }) }) -join ' '
+    }
+    Test-Bin 'an item and its note are a pair, whichever is listed first' '$RAB12CD.txt+$IAB12CD.txt $R7XK2QP+$I7XK2QP' (Get-TestBinPair ($folders + $file + $tree))
+    Test-Bin 'a note without its item and an item without its note are pairs of one' '-+$IQQQQQQ.docx $RZZZZZZ.docx+-' (Get-TestBinPair $loose)
+    Test-Bin 'the same name in two accounts'' bins is two pairs' '$RAB12CD.txt+- $RAB12CD.txt+-' (Get-TestBinPair $same)
+    Test-Bin 'nothing there, no pairs' '' (Get-TestBinPair $folders)
+    Test-Bin 'a folder that was not measured to its end gives a least size' '1 item(s) of 1 account(s), at least 5.0 MB' ([string](Get-RecycleBinPlan -Entry @((Get-TestBinEntry $ben '$R7XK2QP' (5MB) -Folder -Partial))).What)
+
+    # What is said afterwards: what went, and what could not be deleted
+    $found = Get-RecycleBinPlan -Entry @((Get-TestBinEntry $ada '$RAAAAAA.iso' (2MB)), (Get-TestBinEntry $ben '$RBBBBBB' (6MB) -Folder))
+    $none = Get-RecycleBinPlan -Entry @()
+    $said = Get-RecycleBinResult -Folder 'C:\$Recycle.Bin' -Found $found -Left $none
+    Test-Bin 'emptied: one line says what went' 'C:\$Recycle.Bin: 2 item(s) of 2 account(s), 8.0 MB|' ($said.Line + '|' + $said.Kept)
+    $said = Get-RecycleBinResult -Folder 'C:\$Recycle.Bin' -Found $found -Left (Get-RecycleBinPlan -Entry @((Get-TestBinEntry $ada '$RAAAAAA.iso' (2MB))))
+    Test-Bin 'something stayed: the figures are what really went, and a line names the rest' 'C:\$Recycle.Bin: 1 of 2 item(s) of 2 account(s), 6.0 MB of 8.0 MB|Not deleted from C:\$Recycle.Bin: 1 item(s), 2.0 MB (in use, or protected).' ($said.Line + '|' + $said.Kept)
+    $said = Get-RecycleBinResult -Folder 'C:\$Recycle.Bin' -Found $found -Left (Get-RecycleBinPlan -Entry @((Get-TestBinEntry $ben '$RBBBBBB' (1MB) -Folder -Partial)))
+    Test-Bin 'what stayed could not be measured to its end (a folder the account may not open): a least size' 'Not deleted from C:\$Recycle.Bin: 1 item(s), at least 1.0 MB (in use, or protected).' $said.Kept
+    $said = Get-RecycleBinResult -Folder 'C:\$Recycle.Bin' -Found $found -Left $found
+    Test-Bin 'nothing could be deleted' 'C:\$Recycle.Bin: 0 of 2 item(s) of 2 account(s), 0 KB of 8.0 MB|Not deleted from C:\$Recycle.Bin: 2 item(s), 8.0 MB (in use, or protected).' ($said.Line + '|' + $said.Kept)
+    $said = Get-RecycleBinResult -Folder 'E:\$RECYCLE.BIN' -Found (Get-RecycleBinPlan -Entry $flat) -Left $none
+    Test-Bin 'the one bin of a volume without permissions names no accounts' 'E:\$RECYCLE.BIN: 2 item(s), 12 KB|' ($said.Line + '|' + $said.Kept)
+    $said = Get-RecycleBinResult -Folder 'C:\$Recycle.Bin' -Found $none -Left $none
+    Test-Bin 'nothing was there: nothing is said' '|' ($said.Line + '|' + $said.Kept)
+}
+
+# Disk Cleanup runs the handlers that are marked for Win-Maint's slot in the registry. The
+# script marks the ones on its list, and takes the mark off every other handler a machine
+# has: a version before 2026.12.05 had 'Recycle Bin' on the list, and the mark it left kept
+# that handler running. It is Windows' own emptying, which for an item it cannot delete
+# puts up a dialog and waits: on 2026-12-17 Disk Cleanup did nothing for 8 minutes over it.
+if (-not (Get-Command -Name Get-CleanMgrHandlerPlan -CommandType Function -ErrorAction SilentlyContinue)) { $bad++; 'FAIL disk cleanup: the script has no function Get-CleanMgrHandlerPlan' }
+else {
+    function Test-Mark([string]$What, [string]$Want, [string]$Got) {
+        if ($Got -ne $Want) { $script:bad++; 'FAIL disk cleanup marks {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   disk cleanup marks {0}' -f $What }
+    }
+    $there = @('Temporary Files', 'Recycle Bin', 'update cleanup', 'A Handler Of Tomorrow')
+    $marks = Get-CleanMgrHandlerPlan -Present $there -Wanted $CleanMgrHandlers
+    Test-Mark 'the handlers on the list are marked, whatever the case of a name' 'Temporary Files, update cleanup' (@($marks.On) -join ', ')
+    Test-Mark 'every other handler loses its mark, Windows'' own emptying of the bin first of all' 'Recycle Bin, A Handler Of Tomorrow' (@($marks.Off) -join ', ')
+    $marks = Get-CleanMgrHandlerPlan -Present @() -Wanted $CleanMgrHandlers
+    Test-Mark 'a machine without handlers' '0|0' ('{0}|{1}' -f @($marks.On).Count, @($marks.Off).Count)
+    Test-Mark 'the list does not name the recycle bin' 'False' ([string]($CleanMgrHandlers -contains 'Recycle Bin'))
+}
 
 "$bad failure(s) in $($cases.Count) platform cases"
 exit $bad

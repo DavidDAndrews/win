@@ -19,7 +19,10 @@
     the first one back; nothing is left over.
 
     It also holds, because it has a folder to try them in, the cases of the check the
-    cleanup uses for "is this folder empty?" (Test-FolderEmpty).
+    cleanup uses for "is this folder empty?" (Test-FolderEmpty), and those of what empties
+    a recycle bin (Remove-EntryTree): a deleted file or folder goes with everything in it,
+    a link in it goes as a link and what it points at stays, and what cannot be deleted is
+    counted.
 
     The pure rules (what a kit list says, what is decided and said) are in Test-Platform.ps1.
     Exit code: the number of failures.
@@ -36,7 +39,7 @@ $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 $wanted = 'ConvertTo-KitNote', 'ConvertFrom-KitList', 'Get-KitSigningText', 'Test-KitSignature', 'Compare-KitVersion', 'Test-AiEndpoint',
     'Get-Sha256Text', 'Test-ScriptText', 'Get-WebClient', 'ConvertFrom-WebTask', 'Get-WebContent', 'Get-PublishedKit',
-    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit', 'Test-FolderEmpty'
+    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit', 'Test-FolderEmpty', 'Remove-EntryTree'
 $loaded = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
     if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $loaded[$f.Name] = $true }
@@ -307,6 +310,87 @@ try {
     [IO.File]::WriteAllText((Join-Path (Join-Path $hollow 'inner') 'file.txt'), 'x')
     Test-That 'a folder that holds a folder or a file is not' (-not $withFolder -and -not (Test-FolderEmpty (Join-Path $hollow 'inner')))
     Test-That 'a folder that is not there does not count as empty' (-not (Test-FolderEmpty (Join-Path $WorkFolder 'no such folder')))
+
+    # What empties a recycle bin: a deleted file, or a deleted folder with everything in
+    # it, and never what a link in it points at
+    if ($loaded.ContainsKey('Remove-EntryTree')) {
+        $onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+        $bin = Join-Path $WorkFolder 'bin'
+        $null = New-Item -ItemType Directory -Path $bin
+        $single = Join-Path $bin '$RAB12CD.txt'
+        [IO.File]::WriteAllText($single, 'x')
+        $left = Remove-EntryTree -Path $single
+        Test-That 'a deleted file goes' ($left -eq 0 -and -not [IO.File]::Exists($single)) ('{0} left' -f $left)
+
+        $tree = Join-Path $bin '$R7XK2QP'
+        $deep = Join-Path (Join-Path $tree 'a') 'b'
+        $null = New-Item -ItemType Directory -Path $deep
+        $null = New-Item -ItemType Directory -Path (Join-Path $tree 'nothing in it')
+        [IO.File]::WriteAllText((Join-Path $tree 'top.txt'), 'x')
+        [IO.File]::WriteAllText((Join-Path $deep 'plain.txt'), 'x')
+        $marked = Join-Path $deep 'read-only.txt'
+        [IO.File]::WriteAllText($marked, 'x')
+        [IO.File]::SetAttributes($marked, [IO.FileAttributes]::ReadOnly)
+        $unseen = Join-Path $deep '.hidden.txt'
+        [IO.File]::WriteAllText($unseen, 'x')
+        if ($onWindows) { [IO.File]::SetAttributes($unseen, ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)) }
+        # A folder marked read-only, with a file in it: Windows deletes neither as it stands
+        $shut = Join-Path $tree 'read-only folder'
+        $null = New-Item -ItemType Directory -Path $shut
+        [IO.File]::WriteAllText((Join-Path $shut 'inside.txt'), 'x')
+        [IO.File]::SetAttributes($shut, ([IO.FileAttributes]::ReadOnly -bor [IO.FileAttributes]::Directory))
+        $left = Remove-EntryTree -Path $tree
+        Test-That 'a deleted folder goes with everything in it, read-only and hidden files and folders too' ($left -eq 0 -and -not [IO.Directory]::Exists($tree)) ('{0} left' -f $left)
+        Test-That 'what is not there leaves nothing' ((Remove-EntryTree -Path (Join-Path $bin 'no such entry')) -eq 0)
+
+        # A link in a deleted folder (a junction on Windows, which needs no special right;
+        # a symbolic link elsewhere): the link goes, what it points at stays
+        $kept = Join-Path $WorkFolder 'kept'
+        $null = New-Item -ItemType Directory -Path (Join-Path $kept 'inside')
+        $witness = Join-Path (Join-Path $kept 'inside') 'still here.txt'
+        [IO.File]::WriteAllText($witness, 'x')
+        function Add-TestLink([string]$At, [string]$To) {
+            if ($onWindows) { $null = & cmd.exe /c mklink /J $At $To 2>&1 } else { $null = New-Item -ItemType SymbolicLink -Path $At -Target $To }
+        }
+        $tree = Join-Path $bin '$RLINKED'
+        $null = New-Item -ItemType Directory -Path (Join-Path $tree 'inner')
+        $link = Join-Path (Join-Path $tree 'inner') 'link'
+        Add-TestLink $link $kept
+        $through = [IO.File]::Exists((Join-Path (Join-Path $link 'inside') 'still here.txt'))
+        $left = Remove-EntryTree -Path $tree
+        Test-That 'a link in a deleted folder goes as a link: what it points at stays' ($through -and $left -eq 0 -and -not [IO.Directory]::Exists($tree) -and [IO.File]::Exists($witness)) ('link made: {0}; {1} left; target there: {2}' -f $through, $left, [IO.File]::Exists($witness))
+        $link = Join-Path $bin '$RJUNCTN'
+        Add-TestLink $link $kept
+        $through = [IO.File]::Exists((Join-Path (Join-Path $link 'inside') 'still here.txt'))
+        $left = Remove-EntryTree -Path $link
+        Test-That 'a deleted link goes, and what it points at stays' ($through -and $left -eq 0 -and -not [IO.Directory]::Exists($link) -and [IO.File]::Exists($witness)) ('link made: {0}; {1} left; target there: {2}' -f $through, $left, [IO.File]::Exists($witness))
+
+        # What cannot be deleted is counted, and the rest still goes. On Windows a file
+        # that a program holds open; on macOS a file marked as not to be changed (tried
+        # nowhere else: there only root could make a file that cannot be deleted)
+        $canHold = $onWindows -or ((Get-Variable -Name IsMacOS -ValueOnly -ErrorAction SilentlyContinue) -eq $true)
+        if ($canHold) {
+            $tree = Join-Path $bin '$RHELD00'
+            $firm = Join-Path $tree 'firm'
+            $null = New-Item -ItemType Directory -Path $firm
+            $stays = Join-Path $firm 'stays.txt'
+            [IO.File]::WriteAllText($stays, 'x')
+            $goes = Join-Path $tree 'goes.txt'
+            [IO.File]::WriteAllText($goes, 'x')
+            $hold = $null
+            try {
+                if ($onWindows) { $hold = [IO.File]::Open($stays, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None) } else { $null = & chflags uchg $stays }
+                $left = Remove-EntryTree -Path $tree
+                Test-That 'what cannot be deleted is counted, and the rest goes' ($left -ge 1 -and [IO.File]::Exists($stays) -and -not [IO.File]::Exists($goes)) ('{0} left; held file there: {1}; free file there: {2}' -f $left, [IO.File]::Exists($stays), [IO.File]::Exists($goes))
+            }
+            finally {
+                if ($hold) { $hold.Dispose() }
+                if (-not $onWindows) { $null = & chflags nouchg $stays }
+            }
+            $left = Remove-EntryTree -Path $tree
+            Test-That 'and it goes once nothing holds it' ($left -eq 0 -and -not [IO.Directory]::Exists($tree)) ('{0} left' -f $left)
+        }
+    }
 }
 finally {
     $state.Stop = $true
