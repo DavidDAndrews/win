@@ -55,9 +55,9 @@
          before Windows starts. With -SkipBootCheck the NTFS volumes are only scanned while
          Windows runs, and repaired only where the scan reports something.
       3. Cleanup. Archives and clears event logs, deletes temp files, caches, dumps, old logs,
-         the Windows Update download cache, recycle bins and user profiles unused for
-         -ProfileAge days. VSS shadow copies (restore points, previous versions of files) are
-         kept unless -DeleteShadowCopies asks for them to go.
+         the Windows Update download cache, the recycle bins of every account and user
+         profiles unused for -ProfileAge days. VSS shadow copies (restore points, previous
+         versions of files) are kept unless -DeleteShadowCopies asks for them to go.
       4. Windows Update, through Windows' own update interface, with the progress of each
          update shown as it is downloaded and installed. Windows Update itself is repaired
          first (Microsoft's reset procedure: services, BITS queue, SoftwareDistribution and
@@ -154,7 +154,8 @@
     Don't delete users' IE/INet caches, cookies and the Remote Desktop bitmap cache.
 
 .PARAMETER SkipRecycleBin
-    Don't empty the recycle bins.
+    Don't empty the recycle bins. Without it the bins of every account are emptied, on every
+    fixed volume.
 
 .PARAMETER SkipWindowsUpdate
     Skip Windows Update.
@@ -449,7 +450,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.15.2'
+$ScriptVersion = '2026.12.17.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -2932,6 +2933,230 @@ function Remove-OldProfiles {
     }
 }
 
+function Test-RecycleBinAccount {
+    # Whether a folder in a volume's bin folder is the recycle bin of an account: it is
+    # named after the account's SID. Pure.
+    param([string]$Name)
+    return ($Name -match '^S-1-\d+(-\d+)+$')
+}
+
+function Get-RecycleBinPlan {
+    # What of a volume's bin folder is emptied. On a volume with permissions every account
+    # has a bin of its own there, a folder named after its SID; a volume without them (FAT,
+    # exFAT) keeps one bin for everybody, in the bin folder itself. -Entry is what
+    # Get-RecycleBinEntry found: Bin (the account's folder an entry is in, empty for the
+    # bin folder itself), Name, Bytes and Partial (a folder that was not measured to its
+    # end). Emptied is what Windows put there: $I and six characters (the note about a
+    # deleted item) and $R with the same six (the item, a file or a folder). The accounts'
+    # folders, desktop.ini and whatever else is there are left. Entries: what is deleted;
+    # Pairs: the same, each item with the note about it (Item, Note; either can be missing),
+    # for deleting the item first and its note only when the item has gone; Items: how
+    # many deleted items that is (an item and its note are one); Accounts: how many
+    # accounts' bins hold something; What: the words for all of it. Pure.
+    param([object[]]$Entry = @())
+    $own = New-Object System.Collections.Generic.List[object]
+    $pairs = New-Object System.Collections.Generic.List[object]
+    $items = @{}
+    $accounts = @{}
+    $bytes = 0.0
+    $partial = $false
+    foreach ($one in @($Entry)) {
+        if (-not $one) { continue }
+        $bin = [string]$one.Bin
+        $leaf = [string]$one.Name
+        if ($bin -and -not (Test-RecycleBinAccount -Name $bin)) { continue }
+        if ($leaf -notmatch '^\$[IR][0-9A-Za-z]{6}(\..*)?$') { continue }
+        $own.Add($one)
+        $key = ($bin + '|' + $leaf.Substring(2)).ToUpperInvariant()
+        if (-not $items.ContainsKey($key)) {
+            $pair = [pscustomobject]@{ Bin = $bin; Item = $null; Note = $null }
+            $items[$key] = $pair
+            $pairs.Add($pair)
+        }
+        if ($leaf.Substring(1, 1) -eq 'R') { $items[$key].Item = $one } else { $items[$key].Note = $one }
+        if ($bin) { $accounts[$bin.ToUpperInvariant()] = $true }
+        $bytes += [double]$one.Bytes
+        if ($one.Partial) { $partial = $true }
+    }
+    $what = ''
+    if ($items.Count -gt 0) {
+        $size = Format-Size $bytes
+        if ($partial) { $size = 'at least ' + $size }
+        $what = if ($accounts.Count -gt 0) { '{0} item(s) of {1} account(s), {2}' -f $items.Count, $accounts.Count, $size } else { '{0} item(s), {1}' -f $items.Count, $size }
+    }
+    return @{ Entries = $own.ToArray(); Pairs = $pairs.ToArray(); Items = $items.Count; Bytes = $bytes; Accounts = $accounts.Count; Partial = $partial; What = $what }
+}
+
+function Get-RecycleBinResult {
+    # What is said when the recycle bins of a volume have been emptied. -Folder: the
+    # volume's bin folder; -Found: what was there (Get-RecycleBinPlan); -Left: what is
+    # there afterwards. Line is the line for the log and Kept the line about what could not
+    # be deleted (empty when nothing stayed). With something left the figures are what
+    # really went, and what stayed has a least size when it could not be measured to its
+    # end (a folder the account of the run may not open). Pure.
+    param([string]$Folder, $Found, $Left)
+    $all = 0
+    if ($Found) { $all = [int]$Found.Items }
+    if ($all -le 0) { return @{ Line = ''; Kept = '' } }
+    $stay = 0
+    $stayBytes = 0.0
+    if ($Left) { $stay = [int]$Left.Items; $stayBytes = [double]$Left.Bytes }
+    if ($stay -le 0) { return @{ Line = '{0}: {1}' -f $Folder, $Found.What; Kept = '' } }
+    $whose = if ([int]$Found.Accounts -gt 0) { ' of {0} account(s)' -f $Found.Accounts } else { '' }
+    $gone = [Math]::Max(0, $all - $stay)
+    $goneBytes = [Math]::Max([double]0, [double]$Found.Bytes - $stayBytes)
+    return @{
+        Line = '{0}: {1} of {2} item(s){3}, {4} of {5}' -f $Folder, $gone, $all, $whose, (Format-Size $goneBytes), (Format-Size ([double]$Found.Bytes))
+        Kept = 'Not deleted from {0}: {1} item(s), {2}{3} (in use, or protected).' -f $Folder, $stay, $(if ($Left.Partial) { 'at least ' } else { '' }), (Format-Size $stayBytes)
+    }
+}
+
+function Remove-EntryTree {
+    # Deletes a file, or a folder with everything in it, and returns how many entries
+    # could not be deleted. What a link points at is never touched: a junction, a symbolic
+    # link or a mounted volume is deleted as the link it is, and no folder is looked into
+    # before Windows has refused to delete it as it stands, which it does not refuse a
+    # link for what is behind it. A deleted folder can hold links to folders that are in
+    # use (the packages of a development project are such links). .NET calls: they take
+    # the long form of a path, which has no limit on its length, and a -WhatIf preference
+    # does not stop them, so this is called only where a deletion is under way.
+    param([string]$Path)
+    try { $attributes = [IO.File]::GetAttributes($Path) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return 0 }
+    catch { return 1 }
+    $link = [bool]($attributes -band [IO.FileAttributes]::ReparsePoint)
+    # Windows deletes nothing that is marked read-only. The mark of a link is left alone:
+    # taking it off could reach what the link points at.
+    if (($attributes -band [IO.FileAttributes]::ReadOnly) -and -not $link) {
+        try { [IO.File]::SetAttributes($Path, [IO.FileAttributes]::Normal) } catch { Write-Verbose ('{0}: {1}' -f $Path, $_.Exception.Message) }
+    }
+    if (-not ($attributes -band [IO.FileAttributes]::Directory)) {
+        try { [IO.File]::Delete($Path); return 0 } catch { return 1 }
+    }
+    try { [IO.Directory]::Delete($Path, $false); return 0 }
+    catch { if ($link) { return 1 } }
+    $kept = 0
+    try { $children = [IO.Directory]::GetFileSystemEntries($Path) } catch { return 1 }
+    foreach ($child in $children) { $kept += Remove-EntryTree -Path $child }
+    try { [IO.Directory]::Delete($Path, $false) } catch { $kept++ }
+    return $kept
+}
+
+function Get-RecycleBinEntry {
+    # What a volume's bin folder holds: every entry directly in it and, for the folders in
+    # it that are an account's (Test-RecycleBinAccount), every entry of theirs. Each has
+    # Bin (the account's folder it is in, empty for the bin folder itself), Name, Folder,
+    # Bytes (a folder with everything in it; links are not followed), Partial (a folder
+    # that was not measured to its end: out of time, or not to be opened) and Path. -Seconds: how long the folders of one
+    # volume are measured at most.
+    param([string]$Root, [int]$Seconds = 60)
+    $entries = New-Object System.Collections.Generic.List[object]
+    $places = New-Object System.Collections.Generic.List[object]
+    $first = @{ Path = $Root; Bin = '' }
+    $places.Add($first)
+    $scanner = [bool]('WinMaint.FolderScan' -as [type])
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    for ($index = 0; $index -lt $places.Count; $index++) {
+        $place = $places[$index]
+        try { $infos = (New-Object IO.DirectoryInfo ([string]$place.Path)).GetFileSystemInfos() }
+        catch { Write-Verbose ('Recycle bin {0}: {1}' -f $place.Path, $_.Exception.Message); continue }
+        foreach ($info in $infos) {
+            $folder = [bool]($info.Attributes -band [IO.FileAttributes]::Directory)
+            $link = [bool]($info.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            $bytes = 0.0
+            $partial = $false
+            if (-not $folder) {
+                if (-not $link) { $bytes = [double]$info.Length }
+            }
+            elseif (-not $link -and -not $place.Bin -and (Test-RecycleBinAccount -Name $info.Name)) {
+                # An account's bin: looked into, never an item itself
+                $next = @{ Path = [string]$info.FullName; Bin = [string]$info.Name }
+                $places.Add($next)
+            }
+            elseif (-not $link) {
+                $limit = [int][Math]::Floor($Seconds - $watch.Elapsed.TotalSeconds)
+                if ($scanner -and $limit -ge 1) {
+                    try {
+                        $scan = [WinMaint.FolderScan]::Measure(([string]$info.FullName + '\'), $limit)
+                        $bytes = [double]$scan.TotalBytes
+                        # Out of time, or a folder in it that this account may not open
+                        $partial = [bool]$scan.TimedOut -or ([double]$scan.Unreadable -gt 0)
+                    }
+                    catch { $partial = $true }
+                }
+                else { $partial = $true }
+            }
+            $entry = [pscustomobject]@{ Bin = [string]$place.Bin; Name = [string]$info.Name; Folder = $folder; Bytes = $bytes; Partial = $partial; Path = [string]$info.FullName }
+            $entries.Add($entry)
+        }
+    }
+    return $entries.ToArray()
+}
+
+function Sync-RecycleBinIcon {
+    # Tells Windows to look at the recycle bin of this run's account again, so that its
+    # icon shows what is in the bin now: after files were deleted from a bin's folder, the
+    # icon goes on showing a full bin. Asks nothing and shows nothing.
+    try {
+        if (-not ('WinMaint.RecycleBin' -as [type])) {
+            Add-Type -Namespace WinMaint -Name RecycleBin -MemberDefinition '[DllImport("shell32.dll")] public static extern int SHUpdateRecycleBinIcon();'
+        }
+        $null = [WinMaint.RecycleBin]::SHUpdateRecycleBinIcon()
+    }
+    catch { Write-Verbose ('The icon of the recycle bin was not refreshed: {0}' -f $_.Exception.Message) }
+}
+
+function Invoke-RecycleBinCleanup {
+    # Empties the recycle bins of every account on every fixed volume (the owner,
+    # 2026-12-17, after a run as SYSTEM had left an administrator's bin as it was). Up to
+    # 2026.12.15.2 this was Clear-RecycleBin: Windows' own way, which empties the bin of the
+    # account that asks and nobody else's. It also stops to ask: for an item it cannot
+    # delete it puts up a dialog and waits for an answer, behind the window of a run (seen
+    # on 2026-12-17: a run stood at "Recycle bins" over "Folder Access Denied"). So Windows
+    # is not asked to empty anything. What every account's folder in a volume's bin folder
+    # holds is listed (Get-RecycleBinEntry), what Windows put there is picked out
+    # (Get-RecycleBinPlan) and deleted (Remove-EntryTree), with one question for a volume.
+    # Then Windows is told to look at the bin of the run's own account again, which puts
+    # its icon right (Sync-RecycleBinIcon); the icon of somebody else who is signed in
+    # goes on showing a full bin until that person signs in again, though the bin's window
+    # shows what is there (seen on Windows 11, 2026-12-17). Nothing is done about
+    # permissions: what the account of the run may not delete stays, with the note about
+    # it, so that its owner still sees it in the Recycle Bin, and it is named. That is on
+    # purpose. A bin is a folder its owner can write to, and a delete that sets
+    # permissions aside there (the restore privilege) could be turned against files
+    # elsewhere.
+    $account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    # For the size of a deleted folder; without it the sizes are least sizes
+    try { Initialize-FolderScan } catch { Write-Verbose ('The deleted folders in the recycle bins are not measured: {0}' -f $_.Exception.Message) }
+    $seen = 0
+    $mine = $false
+    foreach ($letter in Get-FixedVolume) {
+        $shown = '{0}:\$Recycle.Bin' -f $letter
+        # The long form of a path has no limit on its length (.NET takes it from 4.6.2)
+        $root = '\\?\' + $shown
+        if (-not [IO.Directory]::Exists($root)) { $root = $shown }
+        if (-not [IO.Directory]::Exists($root)) { continue }
+        $plan = Get-RecycleBinPlan -Entry @(Get-RecycleBinEntry -Root $root)
+        if ($plan.Items -eq 0) { continue }
+        $seen += $plan.Items
+        if (-not (Confirm-Action $shown ('Delete ' + $plan.What))) { continue }
+        foreach ($pair in $plan.Pairs) {
+            # The item first, and its note only when the item has gone: what could not be
+            # deleted is still to be seen in its owner's Recycle Bin
+            $kept = 0
+            if ($pair.Item) { $kept = Remove-EntryTree -Path $pair.Item.Path }
+            if ($pair.Note -and $kept -eq 0) { $null = Remove-EntryTree -Path $pair.Note.Path }
+            # The bin of this run's account, or the one bin of a volume without permissions
+            if (-not $pair.Bin -or $pair.Bin -eq $account) { $mine = $true }
+        }
+        $said = Get-RecycleBinResult -Folder $shown -Found $plan -Left (Get-RecycleBinPlan -Entry @(Get-RecycleBinEntry -Root $root))
+        Write-Info $said.Line
+        if ($said.Kept) { Write-Info $said.Kept Yellow }
+    }
+    if ($mine) { Sync-RecycleBinIcon }
+    if ($seen -eq 0) { Write-Info 'There is nothing in the recycle bins.' }
+}
+
 function Invoke-Cleanup {
     if (-not $SkipEventLogs) {
         Write-Section 'Event logs'
@@ -2971,17 +3196,7 @@ function Invoke-Cleanup {
 
     if (-not $SkipRecycleBin) {
         Write-Section 'Recycle bins'
-        foreach ($letter in Get-FixedVolume) {
-            # Fails on a drive with no recycle bin, and on Server Core, which has no shell.
-            # Asked quietly: an error that ends the command would leave a warning in
-            # PowerShell's own event log for every such drive.
-            try {
-                $problem = @()
-                Clear-RecycleBin -DriveLetter $letter -Force -ErrorAction SilentlyContinue -ErrorVariable problem
-                foreach ($one in @($problem)) { Write-Verbose ('Recycle bin on {0}: {1}' -f $letter, $one.Exception.Message) }
-            }
-            catch { Write-Verbose ('Recycle bin on {0}: {1}' -f $letter, $_.Exception.Message) }
-        }
+        Invoke-RecycleBinCleanup
     }
 
     if (-not $SkipProfileCleanup) {
@@ -3939,6 +4154,23 @@ function Wait-CleanMgr {
     return [pscustomobject]@{ State = 'Ended'; Wakes = $wakes }
 }
 
+function Get-CleanMgrHandlerPlan {
+    # Which of the Disk Cleanup handlers a machine has are marked for the run (On) and which
+    # lose the mark (Off): -Present, the handlers in the registry; -Wanted, the script's
+    # list. Disk Cleanup runs every handler that carries the mark of Win-Maint's slot, and
+    # a version before 2026.12.05 had 'Recycle Bin' on its list: the mark it left kept that
+    # handler running. It is Windows' own emptying, which for an item it cannot delete puts
+    # up a dialog and waits (2026-12-17: Disk Cleanup did nothing for 8 minutes). Pure.
+    param([string[]]$Present = @(), [string[]]$Wanted = @())
+    $on = New-Object System.Collections.Generic.List[string]
+    $off = New-Object System.Collections.Generic.List[string]
+    foreach ($handler in @($Present)) {
+        if (-not $handler) { continue }
+        if ($Wanted -contains $handler) { $on.Add($handler) } else { $off.Add($handler) }
+    }
+    return @{ On = $on.ToArray(); Off = $off.ToArray() }
+}
+
 function Invoke-CleanMgr {
     $exe = Join-Path $env:windir 'System32\cleanmgr.exe'
     if (-not (Test-Path -LiteralPath $exe)) {
@@ -3949,11 +4181,16 @@ function Invoke-CleanMgr {
 
     $root = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches'
     $flag = 'StateFlags{0:D4}' -f $CleanMgrSlot
-    foreach ($handler in $CleanMgrHandlers) {
-        $key = Join-Path $root $handler
-        if (Test-Path -LiteralPath $key) {
-            Set-ItemProperty -LiteralPath $key -Name $flag -Value 2 -Type DWord -WhatIf:$false
-        }
+    $present = @(Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.PSChildName })
+    $marks = Get-CleanMgrHandlerPlan -Present $present -Wanted $CleanMgrHandlers
+    foreach ($handler in $marks.On) {
+        Set-ItemProperty -LiteralPath (Join-Path $root $handler) -Name $flag -Value 2 -Type DWord -WhatIf:$false
+    }
+    # Whatever else carries the mark of this slot loses it (see Get-CleanMgrHandlerPlan).
+    # Asked quietly: most handlers have no such mark, and an error that ends the command
+    # would leave a warning in PowerShell's own event log for each of them.
+    foreach ($handler in $marks.Off) {
+        Remove-ItemProperty -LiteralPath (Join-Path $root $handler) -Name $flag -ErrorAction SilentlyContinue -WhatIf:$false
     }
     Set-UiProgress -Activity 'Disk Cleanup' -Status 'cleanmgr is running; it may show its own window'
     $process = Start-Process -FilePath $exe -ArgumentList ('/sagerun:{0}' -f $CleanMgrSlot) -PassThru

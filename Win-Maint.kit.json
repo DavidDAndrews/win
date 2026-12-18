@@ -1,13 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.15.2",
+  "version": "2026.12.17.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1075324, "sha256": "473837299895ef46fa942513739fde8fd43d487753f24688985746e323a476f6" }
+    { "name": "Win-Maint.ps1", "size": 1089621, "sha256": "08a0d9f74458696c3f6794eefda9b12fdff6cd5ccb7138efd0448c482b4d7dfa" }
   ],
   "notes": [
-    "A repair image is fetched only when DISM finds damage. A healthy component store needs none, so most runs download nothing.",
-    "An image of another release that the script downloaded is removed once the machine's own image is in the work folder beside it.",
-    "The image in use stays in the work folder for later runs, as before."
+    "Recycle bins: the bins of every account are emptied, on every fixed volume. Before, it was only the bin of the account the run belonged to.",
+    "An item in a bin that cannot be deleted (in use, or protected) no longer stops a run. Windows asked about it behind the window; now it stays and is named.",
+    "Disk Cleanup no longer stands still over such an item: a version before 2026.12.05 had left Windows' own emptying of the bin switched on in it.",
+    "A preview says how many items, of how many accounts, a real run would delete."
   ],
-  "signature": "NPrtU4H2BD1V+4CRzQw1ICjY2PGk8bu3aF14+v49J5omn/evPEu5a4wPPSNMSvF8+/xwvZ66vmzTc62nZ1JFDFWI99a2Cob/Sud2QcrCb93CAyHm+khU0ofmaq1z+1olQwW7J0OKnuh3S0jLKwn4PiArrc90ScHtbGkjxzsdixsSlJB0YkXqWUDesH1Oa5nQHRHOWY0Sjbytp2FP3/67JOM0s7IIZsN0hOQRnrif2t6PBMo5DGcApuYiaADgenQD1H4RvPMMRTlF4GxK+UMKSNZ0vT8kF6Bn+OgCkY3gXoV87xvotpSlIhbx3RlCR4vngaBiEPGhlk03g5+9Lv/Ixj/t3I3mt5QzxggKBalsfv6DLjNCF2IbyrNsgkK2XM4Bf5zrYSdd/MlwpNoj1PKvuRh66JiTRXSJZ3F/F3hIEn5r2sm497abtQrDZHJRjkGJQQKX6WnOq/A+9c7qagv7hqvlS+fJfjrGzH+Su1eiFvTNsp5pdK1z2d9JNR8jv436"
+  "signature": "da8+zk5tX1BA4NsIARuQHr8R/xesIaxiHs5fpy/y3nwgLEE0QA9SSCstbJiuMI5iirm51S02EgfMabxwyRrpEzdMs/sKqnP1hbT9FCVerfKjYLu1Sl6vHY3hXshjrA4GYQ8OclKrCKqtdCSjYYbnm0CYI/1XcMTo9wrRiYP5DtlP1gxgco/nk1yVq8tO6/8zTAMW1Kaz+y23BpjxMFqkRJC897RZ9vc2HWJgGksBcee/1Tan+Q6Lmw4FNtId7NmtD4CxscE4e+M0RHKrS3uCDaBbKIPzd0DJRfJ19jNUr4gyaMTaYNMGdFCu8NWSgZLqYr5vaq94IdwsVaZbpWalwW6PO+fQi9QDfLwa5qIWH4nuLW6HWrn4r3SR2XXPhXDZeH7QZowujnhNljw7ZeuvUwdyokZbolhzoD8s0UHu4US3ZJoaB1JDuFA1nYd6vKSycUqEmOqfY/NMDUGC1OIcIdGUWg7KjrsYfpmtvAMWls9jdv29Y1k1yDo6Vcul+XLR"
 }
