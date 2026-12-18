@@ -2908,6 +2908,16 @@ namespace WinMaint
             public uint Attributes;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StandardInfo
+        {
+            public long Allocated;
+            public long Size;
+            public uint Names;
+            public byte Pending;
+            public byte Folder;
+        }
+
         private sealed class Entry
         {
             public string Name;
@@ -2928,6 +2938,9 @@ namespace WinMaint
             public bool MayWrite;
             // The folder goes when nothing in it stays
             public bool Goes;
+            // It was opened without the right to delete it, and is opened once more, from
+            // its own handle, when it is to go
+            public bool Again;
             // The folders in it that are still to be gone through; null until it was listed
             public List<string> Folders;
             public int Next;
@@ -2954,6 +2967,9 @@ namespace WinMaint
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, out BasicInfo info, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, out StandardInfo info, int size);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, IntPtr buffer, int size);
@@ -2987,9 +3003,11 @@ namespace WinMaint
         private const uint IsHidden = 0x0002;
         private const uint IsSystem = 0x0004;
         private const uint IsFolder = 0x0010;
-        private const uint IsArchive = 0x0020;
         private const uint IsLink = 0x0400;
-        private const uint IsNotIndexed = 0x2000;
+        // The marks that can be set on an entry: read-only, hidden, system, archive,
+        // temporary, offline and not indexed, and "normal", which stands for none of them
+        private const uint Settable = 0x31A7;
+        private const uint Normal = 0x0080;
         // What Windows answers: access denied; somebody has it open and does not share it
         private const int Denied = unchecked((int)0xC0000022);
         private const int Shared = unchecked((int)0xC0000043);
@@ -3005,12 +3023,13 @@ namespace WinMaint
         }
 
         // Opens name in the folder that parent is open on; without a parent, name is the
-        // whole of a path, as Windows itself writes it (\??\C:\). What Windows answered:
-        // below zero when it did not open it.
+        // whole of a path, as Windows itself writes it (\??\C:\). An empty name opens what
+        // the parent's handle is open on, once more: no name is looked up then. What Windows
+        // answered: below zero when it did not open it.
         private static int Open(IntPtr parent, string name, uint access, out IntPtr handle)
         {
             handle = IntPtr.Zero;
-            if (name.Length == 0 || name.Length > 32000) { return BadName; }
+            if ((name.Length == 0 && parent == IntPtr.Zero) || name.Length > 32000) { return BadName; }
             IntPtr text = Marshal.StringToHGlobalUni(name);
             IntPtr counted = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(CountedText)));
             try
@@ -3039,6 +3058,16 @@ namespace WinMaint
             }
         }
 
+        // Whether a name is the name of one entry and nothing else: not empty, and with
+        // nothing in it that Windows reads as a path (\ and /) or as a part of a file (:).
+        // Windows gives no entry such a name, but a disk that was written elsewhere can hold
+        // one, and to Windows a name with a \ in it is a path: it would open what is in a
+        // folder of the first part's name, and follow that folder if it is a link.
+        private static bool OneName(string name)
+        {
+            return name.Length > 0 && name.IndexOf('\\') < 0 && name.IndexOf('/') < 0 && name.IndexOf(':') < 0 && name.IndexOf('\0') < 0;
+        }
+
         // What the handle is open on: its marks, and when it was last written
         private static bool Marks(IntPtr handle, out BasicInfo info)
         {
@@ -3050,25 +3079,49 @@ namespace WinMaint
         // IGNORE_READONLY_ATTRIBUTE). Where Windows or the file system does not know that
         // way, the read-only mark is taken off through the handle, which is the mark of
         // the entry itself, of a link too, and the entry is marked as deleted: it goes when
-        // the handle is closed.
+        // the handle is closed. The mark is the file's own, not the name's: where the file
+        // has another name elsewhere, or could not be deleted after all, the mark is put
+        // back, so that nothing is changed about a file that stays.
         private static bool Unlink(IntPtr handle, uint attributes, bool mayWrite)
         {
             uint flags = 0x13;
             if (SetFileInformationByHandle(handle, 21, ref flags, 4)) { return true; }
             // A folder that is not empty: no other way deletes it either
             if (Marshal.GetLastWin32Error() == 145) { return false; }
+            int size = Marshal.SizeOf(typeof(BasicInfo));
+            bool cleared = false;
+            bool named = false;
             if ((attributes & IsReadOnly) != 0 && mayWrite)
             {
+                StandardInfo about;
+                named = GetFileInformationByHandleEx(handle, 1, out about, Marshal.SizeOf(typeof(StandardInfo))) && about.Names > 1;
                 BasicInfo marks = new BasicInfo();
-                marks.Attributes = attributes & (IsHidden | IsSystem | IsFolder | IsArchive | IsNotIndexed);
-                if (marks.Attributes == 0) { marks.Attributes = 0x80; }
-                SetFileInformationByHandle(handle, 0, ref marks, Marshal.SizeOf(typeof(BasicInfo)));
+                marks.Attributes = (attributes & Settable & ~IsReadOnly & ~Normal) | (attributes & IsFolder);
+                if (marks.Attributes == 0) { marks.Attributes = Normal; }
+                cleared = SetFileInformationByHandle(handle, 0, ref marks, size);
             }
+            bool gone;
             flags = 0x3;
-            if (SetFileInformationByHandle(handle, 21, ref flags, 4)) { return true; }
-            if (Marshal.GetLastWin32Error() == 145) { return false; }
-            byte yes = 1;
-            return SetFileInformationByHandle(handle, 4, ref yes, 1);
+            if (SetFileInformationByHandle(handle, 21, ref flags, 4))
+            {
+                gone = true;
+            }
+            else if (Marshal.GetLastWin32Error() == 145)
+            {
+                gone = false;
+            }
+            else
+            {
+                byte yes = 1;
+                gone = SetFileInformationByHandle(handle, 4, ref yes, 1);
+            }
+            if (cleared && (named || !gone))
+            {
+                BasicInfo back = new BasicInfo();
+                back.Attributes = (attributes & Settable & ~Normal) | (attributes & IsFolder);
+                SetFileInformationByHandle(handle, 0, ref back, size);
+            }
+            return gone;
         }
 
         // Whether a name fits a pattern with * (any characters) and ? (any one character),
@@ -3154,7 +3207,22 @@ namespace WinMaint
                 mayWrite = false;
                 status = Open(parent, name, ToDelete | ToReadMarks | ToWait, out handle);
             }
-            if (status < 0) { return NotThere(status) ? 3 : 1; }
+            if (status < 0)
+            {
+                if (NotThere(status)) { return 3; }
+                // Not to be opened for deleting: a program is at work in it, or the account
+                // may not delete it. If it is a folder, what is in it can still go, and the
+                // caller goes through it. What it is, is only asked here: whoever goes
+                // through it opens it again and looks for itself.
+                if (everything && (status == Denied || status == Shared) && Open(parent, name, ToReadMarks | ToWait, out handle) >= 0)
+                {
+                    BasicInfo seen;
+                    bool folder = Marks(handle, out seen) && (seen.Attributes & IsFolder) != 0 && (seen.Attributes & IsLink) == 0;
+                    CloseHandle(handle);
+                    if (folder) { return 2; }
+                }
+                return 1;
+            }
             try
             {
                 BasicInfo info;
@@ -3188,6 +3256,13 @@ namespace WinMaint
                 first = false;
                 foreach (Entry entry in entries)
                 {
+                    if (!OneName(entry.Name))
+                    {
+                        // More than the name of one entry (see OneName): not opened
+                        level.Stays++;
+                        if (job.Everything) { job.Result.Kept++; }
+                        continue;
+                    }
                     bool folder = (entry.Attributes & IsFolder) != 0;
                     if (folder && (entry.Attributes & IsLink) == 0)
                     {
@@ -3246,12 +3321,16 @@ namespace WinMaint
                 return null;
             }
             IntPtr handle;
-            bool mayDelete = !job.Count;
-            bool mayWrite = !job.Count;
+            bool mayDelete = job.Everything;
+            bool mayWrite = job.Everything;
             bool listed = true;
             int status;
-            if (job.Count)
+            if (!job.Everything)
             {
+                // By age the folder is one that programs work in. It is opened to be listed
+                // and no more: while somebody holds the right to delete a folder, no program
+                // can make the folder its own. If it is left empty, it is opened once more
+                // to be deleted (Leave).
                 status = Open(parent.Handle, name, ToList | ToReadMarks | ToWait, out handle);
             }
             else
@@ -3296,6 +3375,7 @@ namespace WinMaint
                         level.Depth = parent.Depth + 1;
                         level.MayDelete = mayDelete;
                         level.MayWrite = mayWrite;
+                        level.Again = !job.Everything && !job.Count;
                         level.Goes = true;
                         return level;
                     }
@@ -3313,12 +3393,42 @@ namespace WinMaint
             return null;
         }
 
+        // Deletes a folder that was opened without the right to delete it: it is opened once
+        // more, from its own handle, so that no name is looked up and nothing else can be
+        // in its place. If it has been made a link meanwhile, it stays.
+        private static bool UnlinkAgain(IntPtr folder)
+        {
+            IntPtr handle;
+            bool mayWrite = true;
+            int status = Open(folder, "", ToDelete | ToReadMarks | ToWriteMarks | ToWait, out handle);
+            if (status == Denied)
+            {
+                mayWrite = false;
+                status = Open(folder, "", ToDelete | ToReadMarks | ToWait, out handle);
+            }
+            if (status < 0) { return false; }
+            try
+            {
+                BasicInfo info;
+                if (!Marks(handle, out info) || (info.Attributes & IsFolder) == 0 || (info.Attributes & IsLink) != 0) { return false; }
+                return Unlink(handle, info.Attributes, mayWrite);
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
         // Closes a folder that has been gone through, and deletes it when it is to go and
         // nothing in it stays
         private static void Leave(Job job, Level level, Level parent)
         {
             bool gone = false;
-            if (level.Goes && !job.Count && level.Stays == 0 && level.MayDelete) { gone = Unlink(level.Handle, level.Attributes, level.MayWrite); }
+            if (level.Goes && !job.Count && level.Stays == 0)
+            {
+                if (level.MayDelete) { gone = Unlink(level.Handle, level.Attributes, level.MayWrite); }
+                else if (level.Again) { gone = UnlinkAgain(level.Handle); }
+            }
             CloseHandle(level.Handle);
             level.Handle = IntPtr.Zero;
             if (!level.Goes) { return; }
@@ -3383,7 +3493,7 @@ namespace WinMaint
             {
                 // Nothing that Windows would read as more than the name of one entry
                 string part = parts[i];
-                if (part.Length == 0 || part == "." || part == ".." || part.IndexOf(':') >= 0 || part.IndexOf('/') >= 0) { return IntPtr.Zero; }
+                if (!OneName(part) || part == "." || part == "..") { return IntPtr.Zero; }
             }
             int last = parts.Length - 1;
             if (parentOnly)

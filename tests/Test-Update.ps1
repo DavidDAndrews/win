@@ -159,6 +159,26 @@ namespace WinMaintTest
         }
     }
 
+    public static class Folder
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        // Whether a folder can be opened the way a program opens the folder it works in:
+        // shared for reading and writing, not for deleting. It cannot while somebody else
+        // has the folder open with the right to delete it.
+        public static bool CanEnter(string path)
+        {
+            IntPtr handle = CreateFileW(path, 0x00100001, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) { return false; }
+            CloseHandle(handle);
+            return true;
+        }
+    }
+
     public sealed class Oplock : IDisposable
     {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -735,7 +755,10 @@ try {
         # Links of every kind in a deleted folder: each goes as the link it is, and what it
         # points at stays as it was. The junction is marked read-only, and so is the folder
         # it points at: the mark comes off the link, which is deleted, and not off the folder.
+        # The file with a second name in the deleted folder is read-only too. That mark is
+        # the file's own, whichever name it is asked by, and the file keeps it.
         $tree = New-TestFolder (Join-Path $bin '$RLINKS1')
+        [IO.File]::SetAttributes($keptFile, [IO.FileAttributes]::ReadOnly)
         Invoke-TestCommand mklink (Join-Path $tree 'to-a-file') $keptFile
         Invoke-TestCommand mklink /D (Join-Path $tree 'to-a-folder') $keptFolder
         Invoke-TestCommand mklink /H (Join-Path $tree 'second-name') $keptFile
@@ -745,8 +768,9 @@ try {
         $made = @('to-a-file', 'to-a-folder', 'second-name', 'junction' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $tree $_)) })
         $marked = [bool]([IO.File]::GetAttributes((Join-Path $tree 'junction')) -band [IO.FileAttributes]::ReadOnly)
         $left = Remove-EntryTree -Path $tree
-        $intact = [IO.File]::Exists($witness) -and [IO.File]::ReadAllText($keptFile) -eq 'what the file holds' -and [bool]([IO.File]::GetAttributes($keptFolder) -band [IO.FileAttributes]::ReadOnly)
+        $intact = [IO.File]::Exists($witness) -and [IO.File]::ReadAllText($keptFile) -eq 'what the file holds' -and [bool]([IO.File]::GetAttributes($keptFolder) -band [IO.FileAttributes]::ReadOnly) -and [bool]([IO.File]::GetAttributes($keptFile) -band [IO.FileAttributes]::ReadOnly)
         [IO.File]::SetAttributes($keptFolder, [IO.FileAttributes]::Directory)
+        [IO.File]::SetAttributes($keptFile, [IO.FileAttributes]::Normal)
         Test-That 'a link to a file, a link to a folder, a second name of a file and a read-only junction go as what they are' ($made.Count -eq 0 -and $marked -and $left -eq 0 -and -not [IO.Directory]::Exists($tree) -and $intact) ('not made: {0}; junction read-only: {1}; {2} left; what they point at is as it was: {3}' -f ($made -join ', '), $marked, $left, $intact)
 
         # What a link leads to is never deleted: the folder an entry is in is reached from
@@ -928,6 +952,22 @@ try {
             }
         }
 
+        # While the old files of a folder are being deleted, programs go on working in it.
+        # The delete stands at a file of the folder "work"; a program that makes that folder
+        # its own just then (opens it without sharing it for deleting) is not kept out, as
+        # it would be if the delete held the folder with the right to delete it. Left empty,
+        # the folder still goes.
+        if ($helped) {
+            $top = New-TestFolder (Join-Path $WorkFolder 'old-at-work')
+            $work = New-TestFolder (Join-Path $top 'work')
+            New-TestFile (Join-Path $work '0-first.tmp') -Days 3
+            New-TestFile (Join-Path $work '1-watch.tmp') -Days 3
+            $script:entered = $false
+            $swap = { param($held) $script:entered = [WinMaintTest.Folder]::CanEnter($work) }
+            $case = Invoke-SwapCase -Call 'Remove-OldFiles -Path $args[1] -OlderThanDays 1' -Path $top -Watch (Join-Path $work '1-watch.tmp') -Marker (Join-Path $work '0-first.tmp') -Swap $swap
+            Test-That 'while old files are being deleted in a folder, a program can go into it; left empty, it goes' ($case.Armed -and $case.Broke -and $case.Stood -and $case.Done -and $script:entered -and -not [IO.Directory]::Exists($work) -and [IO.Directory]::Exists($top)) ('could go in: {0}; the folder is there: {1}; {2}' -f $script:entered, [IO.Directory]::Exists($work), (Get-SwapText $case $true))
+        }
+
         # --- A folder that is removed outright (Remove-Folder)
         $script:asked.Clear(); $script:said.Clear()
         $whole = New-TestFolder (Join-Path $WorkFolder 'whole')
@@ -942,6 +982,20 @@ try {
         $hold = [IO.File]::Open($stays, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
         try { Remove-Folder -Path $whole } finally { $hold.Dispose() }
         Test-That 'when something in it cannot be deleted, the line says that it is still there' ([IO.File]::Exists($stays) -and -not [IO.File]::Exists((Join-Path $whole 'free.txt')) -and (@($script:said) -join ' / ') -eq ('Yellow|' + $whole + ' is still there: 2 of its entries could not be deleted.')) (@($script:said) -join ' / ')
+        # A folder that a program is at work in (it is the program's current folder) cannot
+        # be opened for deleting. What is in it goes all the same, and the folder stays.
+        $script:asked.Clear(); $script:said.Clear()
+        $whole = New-TestFolder (Join-Path $WorkFolder 'whole-at-work')
+        New-TestFile (Join-Path $whole 'free.txt')
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $whole 'in-it')) 'file.txt')
+        $worker = Start-Process -FilePath (Join-Path $env:windir 'System32\ping.exe') -ArgumentList '-n', '90', '127.0.0.1' -WorkingDirectory $whole -WindowStyle Hidden -PassThru
+        Start-Sleep -Milliseconds 700
+        $atWork = -not $worker.HasExited
+        try { Remove-Folder -Path $whole }
+        finally { try { $worker.Kill(); [void]$worker.WaitForExit(5000) } catch { Write-Verbose 'The program of the test had ended already.' } }
+        $inIt = @([IO.Directory]::GetFileSystemEntries($whole)).Count
+        Test-That 'a folder that a program is at work in is emptied, and stays' ($atWork -and [IO.Directory]::Exists($whole) -and $inIt -eq 0 -and (@($script:said) -join ' / ') -eq ('Yellow|' + $whole + ' is still there: 1 of its entries could not be deleted.')) ('program running: {0}; entries left in it: {1}; {2}' -f $atWork, $inIt, (@($script:said) -join ' / '))
+
         $script:asked.Clear(); $script:said.Clear()
         $whole = Join-Path $WorkFolder 'whole-link'
         if (-not [IO.File]::Exists($witness)) { New-TestFile $witness }
