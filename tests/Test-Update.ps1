@@ -18,11 +18,19 @@
     set aside and comes back when asked for; a second file that cannot be put in place puts
     the first one back; nothing is left over.
 
-    It also holds, because it has a folder to try them in, the cases of the check the
-    cleanup uses for "is this folder empty?" (Test-FolderEmpty), and those of what empties
-    a recycle bin (Remove-EntryTree): a deleted file or folder goes with everything in it,
-    a link in it goes as a link and what it points at stays, and what cannot be deleted is
+    It also holds, because it has a folder to try them in, the cases of what empties a
+    recycle bin (Remove-EntryTree): a deleted file or folder goes with everything in it, a
+    link in it goes as a link and what it points at stays, and what cannot be deleted is
     counted.
+
+    On Windows it also holds the cases of the delete by handle (WinMaint.HandleDelete),
+    which is what the Cleanup step deletes with there: a path longer than Windows takes, a
+    folder deeper than any path can name, links of every kind, the files of a folder by
+    age and by name (Remove-OldFiles), a folder removed outright (Remove-Folder), a link
+    on the way to a folder, and a folder that somebody swaps for a link while the delete is
+    under way. For the swap it holds a file with an oplock: the delete stands still at that
+    file until the test has made the swap. Run it as administrator there (a symbolic link
+    needs that) and with a work folder on a drive of the machine.
 
     The pure rules (what a kit list says, what is decided and said) are in Test-Platform.ps1.
     Exit code: the number of failures.
@@ -39,14 +47,28 @@ $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 $wanted = 'ConvertTo-KitNote', 'ConvertFrom-KitList', 'Get-KitSigningText', 'Test-KitSignature', 'Compare-KitVersion', 'Test-AiEndpoint',
     'Get-Sha256Text', 'Test-ScriptText', 'Get-WebClient', 'ConvertFrom-WebTask', 'Get-WebContent', 'Get-PublishedKit',
-    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit', 'Test-FolderEmpty', 'Remove-EntryTree'
+    'Restore-InstalledKit', 'Clear-UpdateAside', 'Save-PublishedKit', 'Remove-EntryTree',
+    'Initialize-HandleDelete', 'Remove-OldFiles', 'Remove-Folder', 'Format-Size'
+# What only a version before the delete by handle has (up to 2026.12.17.1), and needs for
+# its delete: taken along when it is there, so that the cases of the delete by handle can
+# be run against such a version with -ScriptPath, to see them fail
+$former = @('Test-FolderEmpty')
 $loaded = @{}
+# The text of each function too: the swap cases run the delete in a second runspace
+$source = @{}
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in $wanted) { . ([scriptblock]::Create($f.Extent.Text)); $loaded[$f.Name] = $true }
+    if ($f.Name -in $wanted -or $f.Name -in $former) { . ([scriptblock]::Create($f.Extent.Text)); $loaded[$f.Name] = $true; $source[$f.Name] = $f.Extent.Text }
 }
-foreach ($name in '$ScriptVersion', '$UpdateListName', '$UpdateScriptName', '$UpdateCheckSeconds', '$UpdateFileSeconds', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$UpdateAsideSuffix') {
+# What the delete by handle is compiled from, and the links the clean-up has named: a
+# script without them fails its checks below, it does not stop the test
+$later = '$HandleDeleteSource', '$CleanupLinks'
+$absent = @()
+foreach ($name in @('$ScriptVersion', '$UpdateListName', '$UpdateScriptName', '$UpdateCheckSeconds', '$UpdateFileSeconds', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$UpdateAsideSuffix') + $later) {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
-    if (-not $a) { throw "$name is not in the script." }
+    if (-not $a) {
+        if ($name -in $later) { $absent += $name; continue }
+        throw "$name is not in the script."
+    }
     . ([scriptblock]::Create($a.Extent.Text))
 }
 
@@ -58,6 +80,240 @@ function Test-That {
     if ($Ok) { 'ok   {0}' -f $What } else { $script:failures++; 'FAIL {0}  {1}' -f $What, $Detail }
 }
 foreach ($name in $wanted) { if (-not $loaded.ContainsKey($name)) { Test-That ('function {0} is in the script' -f $name) $false } }
+foreach ($name in $absent) { Test-That ('{0} is in the script' -f $name) $false }
+
+# What the functions of the Cleanup step ask and say, kept for the checks: the question
+# before a deletion (Confirm-Action; $script:answer is what it is answered) and the lines
+# for the log (Write-Info), each with its colour
+$script:asked = New-Object System.Collections.Generic.List[string]
+$script:said = New-Object System.Collections.Generic.List[string]
+$script:answer = $true
+function Confirm-Action {
+    param([string]$Target, [string]$Action)
+    $script:asked.Add(('{0}|{1}' -f $Target, $Action))
+    return $script:answer
+}
+function Write-Info {
+    param([string]$Message, [string]$ForegroundColor = 'Gray')
+    $script:said.Add(('{0}|{1}' -f $ForegroundColor, $Message))
+}
+
+# --- For the cases of the delete by handle (Windows only)
+$onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
+
+# What the test itself needs of Windows (C# 5, the compiler Windows PowerShell 5.1 has): a
+# folder made into a junction as it stands, which is what somebody does who swaps a folder
+# for a link, and a file with an oplock. Windows tells the holder of an oplock when
+# somebody else opens the file, and that open waits until the holder lets go; so a delete
+# stands still at that file for as long as the test wants.
+$testHelperSource = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace WinMaintTest
+{
+    public static class Link
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(IntPtr handle, uint code, byte[] input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        // Makes the folder at path, which must be empty, a junction to target
+        public static void SetJunction(string path, string target)
+        {
+            byte[] substitute = Encoding.Unicode.GetBytes("\\??\\" + target);
+            byte[] print = Encoding.Unicode.GetBytes(target);
+            int names = substitute.Length + 2 + print.Length + 2;
+            byte[] data = new byte[16 + names];
+            // The tag of a junction, the length of what follows, and where the two names are
+            BitConverter.GetBytes(0xA0000003).CopyTo(data, 0);
+            BitConverter.GetBytes((ushort)(8 + names)).CopyTo(data, 4);
+            BitConverter.GetBytes((ushort)0).CopyTo(data, 8);
+            BitConverter.GetBytes((ushort)substitute.Length).CopyTo(data, 10);
+            BitConverter.GetBytes((ushort)(substitute.Length + 2)).CopyTo(data, 12);
+            BitConverter.GetBytes((ushort)print.Length).CopyTo(data, 14);
+            substitute.CopyTo(data, 16);
+            print.CopyTo(data, 16 + substitute.Length + 2);
+            // For writing, as the link it would be, a folder
+            IntPtr handle = CreateFileW(path, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+            if (handle == new IntPtr(-1)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            try
+            {
+                int returned;
+                if (!DeviceIoControl(handle, 0x000900A4, data, data.Length, IntPtr.Zero, 0, out returned, IntPtr.Zero)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    public sealed class Oplock : IDisposable
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(IntPtr handle, uint code, IntPtr input, int inputSize, IntPtr output, int outputSize, IntPtr returned, IntPtr overlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(IntPtr handle, int infoClass, IntPtr info, int size);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        private IntPtr handle;
+        private IntPtr pending;
+        private ManualResetEvent broken = new ManualResetEvent(false);
+
+        // Opens the file and asks for an oplock on it. Not to be had while somebody else
+        // has the file open.
+        public Oplock(string path)
+        {
+            // To read and to delete (for MoveTo), shared with everybody, not waiting
+            handle = CreateFileW(path, 0x80010000, 7, IntPtr.Zero, 3, 0x40000000, IntPtr.Zero);
+            if (handle == new IntPtr(-1))
+            {
+                handle = IntPtr.Zero;
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            NativeOverlapped state = new NativeOverlapped();
+            state.EventHandle = broken.SafeWaitHandle.DangerousGetHandle();
+            pending = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeOverlapped)));
+            Marshal.StructureToPtr(state, pending, false);
+            // A batch oplock: the request is answered when somebody else opens the file
+            if (!DeviceIoControl(handle, 0x00090008, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, pending))
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error != 997)
+                {
+                    Dispose();
+                    throw new Win32Exception(error);
+                }
+            }
+        }
+
+        // Whether somebody else has opened the file by now; that open waits until Dispose
+        public bool WaitBroken(int milliseconds)
+        {
+            return broken.WaitOne(milliseconds);
+        }
+
+        // Moves the file through the handle it is held by, which no oplock stands in the
+        // way of. path: where to, in full.
+        public void MoveTo(string path)
+        {
+            byte[] name = Encoding.Unicode.GetBytes(path);
+            int at = 2 * IntPtr.Size + 4;
+            int size = at + name.Length + 2;
+            IntPtr info = Marshal.AllocHGlobal(size);
+            try
+            {
+                for (int i = 0; i < size; i++) { Marshal.WriteByte(info, i, 0); }
+                Marshal.WriteInt32(info, 2 * IntPtr.Size, name.Length);
+                Marshal.Copy(name, 0, new IntPtr(info.ToInt64() + at), name.Length);
+                if (!SetFileInformationByHandle(handle, 3, info, size)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(info);
+            }
+        }
+
+        // Lets go of the file: whoever waits to open it goes on
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero)
+            {
+                CloseHandle(handle);
+                handle = IntPtr.Zero;
+            }
+        }
+    }
+}
+'@
+
+function New-TestFolder {
+    # A folder of the test; its path
+    param([string]$Path)
+    $null = New-Item -ItemType Directory -Path $Path -Force
+    return $Path
+}
+
+function New-TestFile {
+    # A file of the test, last written -Days days ago when that is given
+    param([string]$Path, [int]$Days = 0)
+    [IO.File]::WriteAllText($Path, 'x')
+    if ($Days -gt 0) { [IO.File]::SetLastWriteTimeUtc($Path, [DateTime]::UtcNow.AddDays(-$Days)) }
+}
+
+function Invoke-TestCommand {
+    # A command of cmd.exe that a test needs (mklink, attrib); what it says is not wanted.
+    # An error it writes must not stop the test: the check after it says what is missing.
+    $ErrorActionPreference = 'Continue'
+    $null = & cmd.exe /c @args 2>&1
+}
+
+function Invoke-SwapCase {
+    # Runs -Call, a command of the Cleanup step on -Path, in a second runspace, while this
+    # one holds an oplock on the file -Watch: the delete stands still when it comes to open
+    # that file. Once the file -Marker has gone (the delete has come that far) -Swap is
+    # run, with the oplock as its argument, and then the oplock is given up, so that the
+    # delete goes on. What happened: Armed (the oplock was to be had), Broke (somebody
+    # opened the file), Stood (the delete had deleted the marker and was not through),
+    # Swapped, Done (the delete came to its end), Problem.
+    param([string]$Call, [string]$Path, [string]$Watch, [string]$Marker, [scriptblock]$Swap)
+    $result = @{ Armed = $false; Broke = $false; Stood = $false; Swapped = $false; Done = $false; Problem = '' }
+    $lock = $null
+    for ($attempt = 0; $attempt -lt 20 -and -not $lock; $attempt++) {
+        # A virus scanner may still have the new file open: no oplock is to be had until it lets go
+        try { $lock = New-Object WinMaintTest.Oplock($Watch) }
+        catch { $result.Problem = 'no oplock: ' + $_.Exception.Message; Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $lock) { return $result }
+    $result.Armed = $true
+    $result.Problem = ''
+    $shell = [powershell]::Create()
+    try {
+        $compiledFrom = Get-Variable -Name HandleDeleteSource -ValueOnly -ErrorAction SilentlyContinue
+        [void]$shell.AddScript($script:deleteText + "`r`n" + $Call).AddArgument($compiledFrom).AddArgument($Path)
+        $busy = $shell.BeginInvoke()
+        $until = (Get-Date).AddSeconds(30)
+        while (-not $result.Broke -and -not $busy.IsCompleted -and (Get-Date) -lt $until) { $result.Broke = $lock.WaitBroken(100) }
+        if ($result.Broke) {
+            while ([IO.File]::Exists($Marker) -and -not $busy.IsCompleted -and (Get-Date) -lt $until) { Start-Sleep -Milliseconds 20 }
+            Start-Sleep -Milliseconds 300
+            $result.Stood = (-not [IO.File]::Exists($Marker)) -and (-not $busy.IsCompleted)
+            try { & $Swap $lock; $result.Swapped = $true } catch { $result.Problem = 'the swap: ' + $_.Exception.Message }
+        }
+        $lock.Dispose()
+        $lock = $null
+        $result.Done = $busy.AsyncWaitHandle.WaitOne(60000)
+        if ($result.Done) { $null = $shell.EndInvoke($busy) } else { $shell.Stop() }
+        if ($shell.Streams.Error.Count -gt 0) { $result.Problem = ($result.Problem + ' ' + (@($shell.Streams.Error | ForEach-Object { [string]$_ }) -join '; ')).Trim() }
+    }
+    catch { $result.Problem = ($result.Problem + ' ' + $_.Exception.Message).Trim() }
+    finally {
+        if ($lock) { $lock.Dispose() }
+        $shell.Dispose()
+    }
+    return $result
+}
+
+function Get-SwapText {
+    # What a swap case found, for the line of a check that failed
+    param($Case, [bool]$There)
+    return ('oplock: {0}; opened: {1}; the delete stood at it: {2}; swapped: {3}; finished: {4}; the file behind the link is there: {5}; {6}' -f $Case.Armed, $Case.Broke, $Case.Stood, $Case.Swapped, $Case.Done, $There, $Case.Problem)
+}
 
 $ascii = New-Object Text.ASCIIEncoding
 if (-not $WorkFolder) { $WorkFolder = [IO.Path]::GetTempPath() }
@@ -301,20 +557,9 @@ try {
 
     Test-That 'every request went to this machine''s own server' ($state.Requests.Count -gt 20) ('{0} requests' -f $state.Requests.Count)
 
-    # The cleanup's question "is this folder empty?", asked without a pipeline that is cut short
-    $hollow = Join-Path $WorkFolder 'hollow'
-    $null = New-Item -ItemType Directory -Path $hollow
-    Test-That 'a folder with nothing in it is empty' (Test-FolderEmpty $hollow)
-    $null = New-Item -ItemType Directory -Path (Join-Path $hollow 'inner')
-    $withFolder = Test-FolderEmpty $hollow
-    [IO.File]::WriteAllText((Join-Path (Join-Path $hollow 'inner') 'file.txt'), 'x')
-    Test-That 'a folder that holds a folder or a file is not' (-not $withFolder -and -not (Test-FolderEmpty (Join-Path $hollow 'inner')))
-    Test-That 'a folder that is not there does not count as empty' (-not (Test-FolderEmpty (Join-Path $WorkFolder 'no such folder')))
-
     # What empties a recycle bin: a deleted file, or a deleted folder with everything in
     # it, and never what a link in it points at
     if ($loaded.ContainsKey('Remove-EntryTree')) {
-        $onWindows = [IO.Path]::DirectorySeparatorChar -eq '\'
         $bin = Join-Path $WorkFolder 'bin'
         $null = New-Item -ItemType Directory -Path $bin
         $single = Join-Path $bin '$RAB12CD.txt'
@@ -391,6 +636,355 @@ try {
             Test-That 'and it goes once nothing holds it' ($left -eq 0 -and -not [IO.Directory]::Exists($tree)) ('{0} left' -f $left)
         }
     }
+
+    # Elsewhere than on Windows the delete by handle cannot run, but it can be compiled: a
+    # slip in it shows here already
+    $compiledFrom = Get-Variable -Name HandleDeleteSource -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $onWindows -and $compiledFrom) {
+        $why = ''
+        try { Add-Type -TypeDefinition $compiledFrom -Language CSharp -ErrorAction Stop } catch { $why = $_.Exception.Message }
+        Test-That 'the delete by handle compiles here too, though it runs only on Windows' ([bool]('WinMaint.HandleDelete' -as [type])) $why
+    }
+
+    # --- The delete by handle. On Windows the Cleanup step deletes with nothing else: every
+    # folder is opened from the folder it is in and never by its path, and what a handle is
+    # open on decides what is done with it. So a folder that somebody swaps for a link
+    # while the delete is under way cannot lead it to another place, and neither can a
+    # link that is on the way to a folder from the start.
+    if ($onWindows -and $loaded.ContainsKey('Remove-EntryTree') -and $loaded.ContainsKey('Remove-OldFiles') -and $loaded.ContainsKey('Remove-Folder')) {
+        $ready = $false
+        if ($loaded.ContainsKey('Initialize-HandleDelete')) { try { $ready = [bool](Initialize-HandleDelete) } catch { $ready = $false } }
+        Test-That 'the delete by handle is there' ($ready -and [bool]('WinMaint.HandleDelete' -as [type])) (@($script:said) -join ' / ')
+        $helped = $true
+        try { if (-not ('WinMaintTest.Oplock' -as [type])) { Add-Type -TypeDefinition $testHelperSource -Language CSharp -ErrorAction Stop } }
+        catch { $helped = $false; Test-That 'the helpers of the test compile' $false $_.Exception.Message }
+
+        # The delete as the swap cases run it, in a runspace of its own: the functions of
+        # the script, and no questions asked
+        $lines = @('$HandleDeleteSource = $args[0]', '$CleanupLinks = @{}', 'function Confirm-Action { return $true }', 'function Write-Info { }')
+        foreach ($name in 'Initialize-HandleDelete', 'Remove-EntryTree', 'Remove-OldFiles', 'Remove-Folder', 'Format-Size', 'Test-FolderEmpty') {
+            if ($source.ContainsKey($name)) { $lines += $source[$name] }
+        }
+        $script:deleteText = $lines -join "`r`n"
+
+        $bin = New-TestFolder (Join-Path $WorkFolder 'bin2')
+        # What the links of these cases point at. It must all still be there afterwards.
+        $kept = New-TestFolder (Join-Path $WorkFolder 'kept2')
+        $keptFolder = New-TestFolder (Join-Path $kept 'folder')
+        $witness = Join-Path $keptFolder 'still-here.txt'
+        New-TestFile $witness
+        $keptFile = Join-Path $kept 'a-file.txt'
+        [IO.File]::WriteAllText($keptFile, 'what the file holds')
+
+        # A path longer than Windows takes from most programs (260 characters)
+        $tree = Join-Path $bin '$RLONG01'
+        $long = $tree
+        while ($long.Length -lt 700) { $long = Join-Path $long ('a folder with a long name ' + ('x' * 60)) }
+        $made = $false
+        try {
+            $null = [IO.Directory]::CreateDirectory('\\?\' + $long)
+            [IO.File]::WriteAllText(('\\?\' + (Join-Path $long 'at the end.txt')), 'x')
+            $made = [IO.File]::Exists('\\?\' + (Join-Path $long 'at the end.txt'))
+        }
+        catch { $made = $false }
+        $left = -1
+        try { $left = Remove-EntryTree -Path $tree } catch { $left = -2 }
+        Test-That 'a deleted folder with a path of more than 700 characters in it goes' ($made -and $left -eq 0 -and -not [IO.Directory]::Exists($tree)) ('made: {0}; {1} left' -f $made, $left)
+
+        # A folder 2,400 folders deep, each in the one before it. It is made from the top, by
+        # moving what there is to the end of a new chain of folders, so that no path is long
+        # while it is made: somebody can make such a folder on purpose in a moment, in a
+        # folder of their own that the clean-up goes through. Every call on a folder costs
+        # Windows the more the deeper the folder is, so the delete goes 2,000 folders down
+        # and no further: what is deeper stays, and is counted. It does not call itself for
+        # every folder either, which such a folder would bring down.
+        $tree = Join-Path $bin '$RDEEP01'
+        $deep = New-TestFolder (Join-Path $WorkFolder 'deep')
+        New-TestFile (Join-Path $deep 'at the bottom.txt')
+        $chain = Join-Path $WorkFolder 'chain'
+        $end = $chain
+        for ($i = 0; $i -lt 39; $i++) { $end = Join-Path $end 'd' }
+        $why = ''
+        try {
+            for ($round = 0; $round -lt 60; $round++) {
+                $null = [IO.Directory]::CreateDirectory($end)
+                [IO.Directory]::Move($deep, (Join-Path $end 'd'))
+                [IO.Directory]::Move($chain, $deep)
+            }
+            [IO.Directory]::Move($deep, $tree)
+        }
+        catch { $why = 'not made: ' + $_.Exception.Message }
+        $left = -1
+        $watch.Restart()
+        if (-not $why) { try { $left = Remove-EntryTree -Path $tree } catch { $why = $_.Exception.Message } }
+        $took = $watch.Elapsed.TotalSeconds
+        $bottom = '\\?\' + $tree + ('\d' * 2400) + '\at the bottom.txt'
+        Test-That 'a folder 2,400 folders deep is left as it is, and counted, in no time' (-not $why -and $left -ge 1 -and $took -lt 60 -and [IO.File]::Exists($bottom)) ('{0} left after {1:N1} s; {2}' -f $left, $took, $why)
+        # In two halves it is not that deep
+        $half = Join-Path $bin '$RDEEP02'
+        $left = -1
+        try {
+            [IO.Directory]::Move(('\\?\' + $tree + ('\d' * 1200)), ('\\?\' + $half))
+            $left = (Remove-EntryTree -Path $tree) + (Remove-EntryTree -Path $half)
+        }
+        catch { $why = $_.Exception.Message }
+        Test-That 'and each half of it, 1,200 folders deep, goes' ($left -eq 0 -and -not [IO.Directory]::Exists($tree) -and -not [IO.Directory]::Exists($half)) ('{0} left; {1}' -f $left, $why)
+
+        # Links of every kind in a deleted folder: each goes as the link it is, and what it
+        # points at stays as it was. The junction is marked read-only, and so is the folder
+        # it points at: the mark comes off the link, which is deleted, and not off the folder.
+        $tree = New-TestFolder (Join-Path $bin '$RLINKS1')
+        Invoke-TestCommand mklink (Join-Path $tree 'to-a-file') $keptFile
+        Invoke-TestCommand mklink /D (Join-Path $tree 'to-a-folder') $keptFolder
+        Invoke-TestCommand mklink /H (Join-Path $tree 'second-name') $keptFile
+        Invoke-TestCommand mklink /J (Join-Path $tree 'junction') $keptFolder
+        Invoke-TestCommand attrib +R /L (Join-Path $tree 'junction')
+        [IO.File]::SetAttributes($keptFolder, ([IO.FileAttributes]::ReadOnly -bor [IO.FileAttributes]::Directory))
+        $made = @('to-a-file', 'to-a-folder', 'second-name', 'junction' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $tree $_)) })
+        $marked = [bool]([IO.File]::GetAttributes((Join-Path $tree 'junction')) -band [IO.FileAttributes]::ReadOnly)
+        $left = Remove-EntryTree -Path $tree
+        $intact = [IO.File]::Exists($witness) -and [IO.File]::ReadAllText($keptFile) -eq 'what the file holds' -and [bool]([IO.File]::GetAttributes($keptFolder) -band [IO.FileAttributes]::ReadOnly)
+        [IO.File]::SetAttributes($keptFolder, [IO.FileAttributes]::Directory)
+        Test-That 'a link to a file, a link to a folder, a second name of a file and a read-only junction go as what they are' ($made.Count -eq 0 -and $marked -and $left -eq 0 -and -not [IO.Directory]::Exists($tree) -and $intact) ('not made: {0}; junction read-only: {1}; {2} left; what they point at is as it was: {3}' -f ($made -join ', '), $marked, $left, $intact)
+
+        # What a link leads to is never deleted: the folder an entry is in is reached from
+        # the drive, folder by folder, and none of them may be a link
+        $way = Join-Path $bin 'way'
+        Invoke-TestCommand mklink /J $way $kept
+        $behind = Join-Path (Join-Path $way 'folder') 'still-here.txt'
+        $through = [IO.File]::Exists($behind)
+        $left = Remove-EntryTree -Path $behind
+        Test-That 'an entry that a link leads to is left alone, and counted' ($through -and $left -ge 1 -and [IO.File]::Exists($witness)) ('link made: {0}; {1} left; file there: {2}' -f $through, $left, [IO.File]::Exists($witness))
+        if ([IO.Directory]::Exists($way)) { [IO.Directory]::Delete($way) }
+
+        # A folder that is swapped for a link while the delete is under way. The delete has
+        # listed the folder "sub" and stands at its first file, which the test holds with
+        # an oplock. The test takes the files out of the folder and makes a junction of it,
+        # to a folder with a file of the same name as the next one on the delete's list:
+        # once as it stands, and once by moving it away and putting a junction in its place.
+        # A delete that goes by paths now deletes the file behind the junction.
+        $number = 0
+        foreach ($how in 'made a junction as it stands', 'moved away, with a junction in its place') {
+            $number++
+            if (-not $helped) { continue }
+            $victim = New-TestFolder (Join-Path $WorkFolder ('victim{0}' -f $number))
+            $precious = Join-Path $victim 'b-decoy.txt'
+            New-TestFile $precious
+            $away = New-TestFolder (Join-Path $WorkFolder ('away{0}' -f $number))
+            $tree = New-TestFolder (Join-Path $bin ('$RSWAP0{0}' -f $number))
+            $sub = New-TestFolder (Join-Path $tree 'sub')
+            New-TestFile (Join-Path $tree '0-first.txt')
+            New-TestFile (Join-Path $sub 'a-watch.txt')
+            New-TestFile (Join-Path $sub 'b-decoy.txt')
+            $asItStands = ($number -eq 1)
+            $swap = {
+                param($held)
+                $held.MoveTo((Join-Path $away 'a-watch.txt'))
+                [IO.File]::Move((Join-Path $sub 'b-decoy.txt'), (Join-Path $away 'b-decoy.txt'))
+                if (-not $asItStands) {
+                    [IO.Directory]::Move($sub, (Join-Path $away 'sub'))
+                    $null = [IO.Directory]::CreateDirectory($sub)
+                }
+                [WinMaintTest.Link]::SetJunction($sub, $victim)
+            }
+            $case = Invoke-SwapCase -Call 'Remove-EntryTree -Path $args[1]' -Path $tree -Watch (Join-Path $sub 'a-watch.txt') -Marker (Join-Path $tree '0-first.txt') -Swap $swap
+            $there = [IO.File]::Exists($precious)
+            Test-That ('a folder that is {0} while its files are being deleted leads the delete nowhere' -f $how) ($case.Armed -and $case.Broke -and $case.Stood -and $case.Swapped -and $case.Done -and $there) (Get-SwapText $case $there)
+            if ([IO.Directory]::Exists($sub)) { try { [IO.Directory]::Delete($sub) } catch { Write-Verbose 'The junction of a swap case is left for the end.' } }
+        }
+
+        # --- The files of a folder by age and by name (Remove-OldFiles)
+        $script:asked.Clear(); $script:said.Clear(); $script:answer = $true
+        $top = New-TestFolder (Join-Path $WorkFolder 'old')
+        New-TestFile (Join-Path $top 'old-a.tmp') -Days 10
+        New-TestFile (Join-Path $top 'new-b.tmp')
+        New-TestFile (Join-Path $top 'old-c.log') -Days 10
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $top 'emptied')) 'old-d.tmp') -Days 10
+        $mixed = New-TestFolder (Join-Path $top 'mixed')
+        New-TestFile (Join-Path $mixed 'new-e.tmp')
+        New-TestFile (Join-Path $mixed 'old-f.tmp') -Days 10
+        $null = New-TestFolder (Join-Path (Join-Path $top 'empty') 'and-empty')
+        New-TestFile (Join-Path $top 'old-read-only.tmp') -Days 10
+        [IO.File]::SetAttributes((Join-Path $top 'old-read-only.tmp'), [IO.FileAttributes]::ReadOnly)
+        New-TestFile (Join-Path $top 'old-hidden.tmp') -Days 10
+        [IO.File]::SetAttributes((Join-Path $top 'old-hidden.tmp'), ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System))
+        Remove-OldFiles -Path $top -OlderThanDays 5
+        $there = @('old-a.tmp', 'old-c.log', 'emptied\old-d.tmp', 'mixed\old-f.tmp', 'old-read-only.tmp', 'old-hidden.tmp' | Where-Object { Test-Path -LiteralPath (Join-Path $top $_) })
+        $missing = @('new-b.tmp', 'mixed\new-e.tmp' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $top $_)) })
+        Test-That 'files older than the limit go, read-only and hidden ones too, and newer ones stay' ($there.Count -eq 0 -and $missing.Count -eq 0) ('still there: {0}; gone: {1}' -f ($there -join ', '), ($missing -join ', '))
+        Test-That 'folders that are left empty go; the folder itself and one that still holds a file stay' (-not [IO.Directory]::Exists((Join-Path $top 'emptied')) -and -not [IO.Directory]::Exists((Join-Path $top 'empty')) -and [IO.Directory]::Exists($mixed) -and [IO.Directory]::Exists($top))
+        Test-That 'one question for the folder, with what is to go' ((@($script:asked) -join ' / ') -eq ($top + '|Delete 6 file(s) older than 5 day(s), 0 KB')) (@($script:asked) -join ' / ')
+        Test-That 'and one line that says what went' ((@($script:said) -join ' / ') -eq ('Gray|' + $top + ': 6 file(s), 0 KB')) (@($script:said) -join ' / ')
+
+        $script:asked.Clear(); $script:said.Clear()
+        $logs = New-TestFolder (Join-Path $WorkFolder 'logs')
+        New-TestFile (Join-Path $logs 'a.log') -Days 1
+        New-TestFile (Join-Path $logs 'b.txt') -Days 1
+        New-TestFile (Join-Path $logs 'c.log.bak') -Days 1
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $logs 'inner')) 'd.LOG') -Days 1
+        Remove-OldFiles -Path $logs -Filter '*.log'
+        $names = @(Get-ChildItem -LiteralPath $logs -Recurse -Force | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($logs.Length + 1) }) -join ', '
+        Test-That 'with a pattern for the name only the files that fit it go' ($names -eq 'b.txt, c.log.bak' -and (@($script:asked) -join ' / ') -eq ($logs + '|Delete 2 file(s), 0 KB')) ('{0} | {1}' -f $names, (@($script:asked) -join ' / '))
+
+        $script:asked.Clear(); $script:said.Clear(); $script:answer = $false
+        $shown = New-TestFolder (Join-Path $WorkFolder 'preview')
+        New-TestFile (Join-Path $shown 'old.tmp') -Days 3
+        Remove-OldFiles -Path $shown -OlderThanDays 1
+        $script:answer = $true
+        Test-That 'a preview asks, with what a run would delete, and deletes nothing' ((@($script:asked) -join ' / ') -eq ($shown + '|Delete 1 file(s) older than 1 day(s), 0 KB') -and [IO.File]::Exists((Join-Path $shown 'old.tmp')) -and $script:said.Count -eq 0) ('{0} | {1}' -f (@($script:asked) -join ' / '), (@($script:said) -join ' / '))
+
+        $script:asked.Clear(); $script:said.Clear()
+        $used = New-TestFolder (Join-Path $WorkFolder 'in-use')
+        New-TestFile (Join-Path $used 'free.tmp') -Days 3
+        $stays = Join-Path (New-TestFolder (Join-Path $used 'holder')) 'held.tmp'
+        New-TestFile $stays -Days 3
+        $hold = [IO.File]::Open($stays, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try { Remove-OldFiles -Path $used -OlderThanDays 1 } finally { $hold.Dispose() }
+        Test-That 'a file that a program holds open stays, with its folder, and the line says what went, of how many' ([IO.File]::Exists($stays) -and -not [IO.File]::Exists((Join-Path $used 'free.tmp')) -and (@($script:said) -join ' / ') -eq ('Gray|' + $used + ': 1 of 2 file(s), 0 KB of 0 KB (the rest is in use, or protected)')) (@($script:said) -join ' / ')
+
+        # A pattern for the folders, as for the temporary files of every profile, and links
+        # on the way: "cid" is a link to a folder elsewhere; "dee" is one too, hidden and
+        # marked as system, as Windows marks its own links for older programs (Default
+        # User, All Users); and the cache of "eve" is itself a link. What a link leads to
+        # is not cleaned up, and the link is named, once, unless it is one of Windows' own.
+        $script:asked.Clear(); $script:said.Clear()
+        $homes = New-TestFolder (Join-Path $WorkFolder 'homes')
+        $apart = New-TestFolder (Join-Path $WorkFolder 'apart')
+        foreach ($name in 'ada', 'ben') { New-TestFile (Join-Path (New-TestFolder (Join-Path (Join-Path $homes $name) 'cache')) 'old.tmp') -Days 3 }
+        foreach ($name in 'cid', 'dee') {
+            New-TestFile (Join-Path (New-TestFolder (Join-Path (Join-Path $apart $name) 'cache')) 'old.tmp') -Days 3
+            Invoke-TestCommand mklink /J (Join-Path $homes $name) (Join-Path $apart $name)
+        }
+        Invoke-TestCommand attrib +H +S /L (Join-Path $homes 'dee')
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $apart 'eve-cache')) 'old.tmp') -Days 3
+        $null = New-TestFolder (Join-Path $homes 'eve')
+        Invoke-TestCommand mklink /J (Join-Path (Join-Path $homes 'eve') 'cache') (Join-Path $apart 'eve-cache')
+        $linked = @('cid\cache\old.tmp', 'dee\cache\old.tmp', 'eve\cache\old.tmp' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $homes $_)) })
+        Remove-OldFiles -Path (Join-Path $homes '*\cache') -OlderThanDays 1
+        $there = @('ada\cache\old.tmp', 'ben\cache\old.tmp' | Where-Object { Test-Path -LiteralPath (Join-Path $homes $_) })
+        $missing = @('cid\cache\old.tmp', 'dee\cache\old.tmp', 'eve-cache\old.tmp' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $apart $_)) })
+        Test-That 'a pattern for the folders: each real one is cleaned, and what a link leads to is not' ($linked.Count -eq 0 -and $there.Count -eq 0 -and $missing.Count -eq 0) ('links not made: {0}; still there: {1}; deleted behind a link: {2}' -f ($linked -join ', '), ($there -join ', '), ($missing -join ', '))
+        $yellow = @($script:said | Where-Object { $_ -like 'Yellow|*' } | Sort-Object)
+        $wanted2 = @(
+            ('Yellow|' + (Join-Path $homes 'cid') + ' is a link, and the clean-up deletes nothing that a link leads to.')
+            ('Yellow|' + (Join-Path (Join-Path $homes 'eve') 'cache') + ' is a link, and the clean-up deletes nothing that a link leads to.')
+        )
+        Test-That 'a link on the way is named; one of Windows'' own (hidden, marked as system) is passed over without a word' (($yellow -join ' / ') -eq ($wanted2 -join ' / ')) ($yellow -join ' / ')
+        $script:said.Clear()
+        Remove-OldFiles -Path (Join-Path $homes '*\cache') -OlderThanDays 1
+        Test-That 'and named once, however many folders it leads to' (@($script:said | Where-Object { $_ -like 'Yellow|*' }).Count -eq 0) (@($script:said) -join ' / ')
+
+        $script:asked.Clear(); $script:said.Clear()
+        $outer = New-TestFolder (Join-Path $WorkFolder 'outer')
+        New-TestFile (Join-Path $outer 'old.tmp') -Days 3
+        $inner = New-TestFolder (Join-Path $apart 'inner')
+        New-TestFile (Join-Path $inner 'old.tmp') -Days 3
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $inner 'deeper')) 'old.tmp') -Days 3
+        Invoke-TestCommand mklink /J (Join-Path $outer 'inner-link') $inner
+        $through = [IO.File]::Exists((Join-Path $outer 'inner-link\deeper\old.tmp'))
+        Remove-OldFiles -Path $outer -OlderThanDays 1
+        $there = [IO.File]::Exists((Join-Path $inner 'old.tmp')) -and [IO.File]::Exists((Join-Path $inner 'deeper\old.tmp'))
+        Test-That 'a link in the folder is not gone into, and stays' ($through -and -not [IO.File]::Exists((Join-Path $outer 'old.tmp')) -and [IO.Directory]::Exists((Join-Path $outer 'inner-link')) -and $there) ('link made: {0}; link there: {1}; files behind it there: {2}' -f $through, [IO.Directory]::Exists((Join-Path $outer 'inner-link')), $there)
+
+        # The swap again, for the files by age: the delete stands at a file of the folder,
+        # and the folder "sub", which it has listed, is moved away with a junction in its
+        # place, to a folder with an old file of the same name as the one in "sub". Two more
+        # things happen while it stands there, to files it has listed as old: one is written
+        # again, and the place of the other is taken by a junction. What is there when the
+        # delete comes to it decides, not what was listed: both stay.
+        if ($helped) {
+            $victim = New-TestFolder (Join-Path $WorkFolder 'victim3')
+            $precious = Join-Path $victim 'decoy.tmp'
+            New-TestFile $precious -Days 3
+            $away = New-TestFolder (Join-Path $WorkFolder 'away3')
+            $hollow = New-TestFolder (Join-Path $away 'nothing-in-it')
+            $top = New-TestFolder (Join-Path $WorkFolder 'old-swap')
+            $sub = New-TestFolder (Join-Path $top 'sub')
+            New-TestFile (Join-Path $top '0-first.tmp') -Days 3
+            New-TestFile (Join-Path $top '1-watch.tmp') -Days 3
+            $touched = Join-Path $top '2-touched.tmp'
+            New-TestFile $touched -Days 3
+            $replaced = Join-Path $top '3-replaced.tmp'
+            New-TestFile $replaced -Days 3
+            New-TestFile (Join-Path $sub 'decoy.tmp') -Days 3
+            $swap = {
+                param($held)
+                [IO.Directory]::Move($sub, (Join-Path $away 'sub'))
+                $null = [IO.Directory]::CreateDirectory($sub)
+                [WinMaintTest.Link]::SetJunction($sub, $victim)
+                [IO.File]::SetLastWriteTimeUtc($touched, [DateTime]::UtcNow)
+                [IO.File]::Move($replaced, (Join-Path $away '3-replaced.tmp'))
+                $null = [IO.Directory]::CreateDirectory($replaced)
+                [WinMaintTest.Link]::SetJunction($replaced, $hollow)
+            }
+            $case = Invoke-SwapCase -Call 'Remove-OldFiles -Path $args[1] -OlderThanDays 1' -Path $top -Watch (Join-Path $top '1-watch.tmp') -Marker (Join-Path $top '0-first.tmp') -Swap $swap
+            $there = [IO.File]::Exists($precious)
+            Test-That 'a folder that is swapped for a junction while old files are being deleted leads the delete nowhere' ($case.Armed -and $case.Broke -and $case.Stood -and $case.Swapped -and $case.Done -and $there) (Get-SwapText $case $there)
+            Test-That 'a file that is written again meanwhile stays, and so does a junction that takes the place of a file' ($case.Swapped -and $case.Done -and [IO.File]::Exists($touched) -and [IO.Directory]::Exists($replaced) -and $there) ('written again, there: {0}; junction there: {1}; {2}' -f [IO.File]::Exists($touched), [IO.Directory]::Exists($replaced), (Get-SwapText $case $there))
+            foreach ($link in $sub, $replaced) {
+                if ([IO.Directory]::Exists($link)) { try { [IO.Directory]::Delete($link) } catch { Write-Verbose 'The junction of a swap case is left for the end.' } }
+            }
+        }
+
+        # --- A folder that is removed outright (Remove-Folder)
+        $script:asked.Clear(); $script:said.Clear()
+        $whole = New-TestFolder (Join-Path $WorkFolder 'whole')
+        New-TestFile (Join-Path (New-TestFolder (Join-Path $whole 'in-it')) 'file.txt')
+        Remove-Folder -Path $whole
+        Test-That 'a folder that is removed outright goes with what is in it' (-not [IO.Directory]::Exists($whole) -and (@($script:asked) -join ' / ') -eq ($whole + '|Delete folder') -and (@($script:said) -join ' / ') -eq ('Gray|Deleted ' + $whole)) ('{0} | {1}' -f (@($script:asked) -join ' / '), (@($script:said) -join ' / '))
+        $script:asked.Clear(); $script:said.Clear()
+        $whole = New-TestFolder (Join-Path $WorkFolder 'whole-held')
+        $stays = Join-Path $whole 'held.txt'
+        New-TestFile $stays
+        New-TestFile (Join-Path $whole 'free.txt')
+        $hold = [IO.File]::Open($stays, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try { Remove-Folder -Path $whole } finally { $hold.Dispose() }
+        Test-That 'when something in it cannot be deleted, the line says that it is still there' ([IO.File]::Exists($stays) -and -not [IO.File]::Exists((Join-Path $whole 'free.txt')) -and (@($script:said) -join ' / ') -eq ('Yellow|' + $whole + ' is still there: 2 of its entries could not be deleted.')) (@($script:said) -join ' / ')
+        $script:asked.Clear(); $script:said.Clear()
+        $whole = Join-Path $WorkFolder 'whole-link'
+        if (-not [IO.File]::Exists($witness)) { New-TestFile $witness }
+        Invoke-TestCommand mklink /J $whole $kept
+        $through = [IO.File]::Exists((Join-Path $whole 'folder\still-here.txt'))
+        Remove-Folder -Path $whole
+        Test-That 'a link in the place of the folder goes as a link, and what it points at stays' ($through -and -not [IO.Directory]::Exists($whole) -and [IO.File]::Exists($witness)) ('link made: {0}; link there: {1}; file there: {2}' -f $through, [IO.Directory]::Exists($whole), [IO.File]::Exists($witness))
+
+        # --- Where the delete by handle is not to be had, nothing is deleted and the run
+        # says so, once. A delete by paths is not put in its place: whoever could bring
+        # that about (the compiler writes its files to a folder everybody can fill) would
+        # have the weakness back. Tried in a process of its own, because the type, once
+        # compiled, stays for as long as a process lives.
+        $probe = New-TestFolder (Join-Path $WorkFolder 'probe')
+        New-TestFile (Join-Path $probe 'old.tmp') -Days 3
+        New-TestFile (Join-Path $probe 'entry.txt')
+        $lines = @(
+            '$HandleDeleteSource = ''this is not C#'''
+            '$CleanupLinks = @{}'
+            '$said = New-Object System.Collections.Generic.List[string]'
+            'function Confirm-Action { return $true }'
+            'function Write-Info { param([string]$Message, [string]$ForegroundColor = ''Gray'') $said.Add(($ForegroundColor + ''|'' + $Message)) }'
+        )
+        foreach ($name in 'Initialize-HandleDelete', 'Remove-EntryTree', 'Remove-OldFiles', 'Remove-Folder', 'Format-Size', 'Test-FolderEmpty') {
+            if ($source.ContainsKey($name)) { $lines += $source[$name] }
+        }
+        $lines += @(
+            '$left = Remove-EntryTree -Path $args[0]'
+            'Remove-OldFiles -Path $args[1] -OlderThanDays 1'
+            'Remove-OldFiles -Path $args[1] -OlderThanDays 1'
+            '''left='' + $left'
+            '''yellow='' + @($said | Where-Object { $_ -like ''Yellow|*'' }).Count'
+            '''said='' + ($said -join '' / '')'
+        )
+        $parts = Join-Path $WorkFolder 'without.ps1'
+        [IO.File]::WriteAllText($parts, ($lines -join "`r`n"), $ascii)
+        $script:heard = @()
+        & {
+            $ErrorActionPreference = 'Continue'
+            $script:heard = @(& (Get-Process -Id $PID).Path -NoProfile -ExecutionPolicy Bypass -File $parts (Join-Path $probe 'entry.txt') $probe 2>$null)
+        }
+        $answer = @($script:heard | ForEach-Object { [string]$_ })
+        Test-That 'without the delete by handle nothing is deleted' (($answer -contains 'left=1') -and [IO.File]::Exists((Join-Path $probe 'entry.txt')) -and [IO.File]::Exists((Join-Path $probe 'old.tmp'))) ($answer -join ' | ')
+        Test-That 'and the run says so, once' ($answer -contains 'yellow=1') ($answer -join ' | ')
+    }
 }
 finally {
     $state.Stop = $true
@@ -402,6 +996,8 @@ finally {
         try { [IO.File]::SetAttributes($item.FullName, [IO.FileAttributes]::Normal) } catch { Write-Verbose 'An attribute could not be cleared.' }
     }
     Remove-Item -LiteralPath $WorkFolder -Recurse -Force -ErrorAction SilentlyContinue
+    # What that left (a path too long for it, or too deep): the delete by handle takes it
+    if ($onWindows -and [IO.Directory]::Exists($WorkFolder) -and ('WinMaint.HandleDelete' -as [type])) { $null = Remove-EntryTree -Path $WorkFolder }
 }
 '{0} failure(s) in {1} checks' -f $script:failures, $script:checks
 exit $script:failures

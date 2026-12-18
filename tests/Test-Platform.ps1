@@ -922,5 +922,39 @@ else {
     Test-Mark 'the list does not name the recycle bin' 'False' ([string]($CleanMgrHandlers -contains 'Recycle Bin'))
 }
 
+# The deletes of the Cleanup step do not go by paths. The step runs as an administrator or
+# as the system and deletes, with everything in them, folders that an ordinary user can
+# write to. A delete that goes by paths can be led to another place there: by a link that
+# is on the way to a folder, or that takes a folder's place while the delete is under way.
+# Up to 2026.12.17.1 the old files behind a profile's Temp folder were deleted wherever
+# that folder led, when it was a link. What is deleted goes through the delete by handle
+# (WinMaint.HandleDelete), which Test-Update.ps1 tries on Windows; here only that nothing
+# has come back in that goes through a folder by its path.
+function Test-Clean([string]$What, [string]$Want, [string]$Got) {
+    if ($Got -ne $Want) { $script:bad++; 'FAIL the clean-up {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   the clean-up {0}' -f $What }
+}
+$cleaners = 'Remove-OldFiles', 'Remove-Folder', 'Clear-UpdateDownloadCache', 'Invoke-RecycleBinCleanup', 'Invoke-Cleanup'
+$byPath = New-Object System.Collections.Generic.List[string]
+$bodies = @{}
+foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
+    if ($f.Name -notin $cleaners -and $f.Name -ne 'Remove-EntryTree') { continue }
+    $bodies[$f.Name] = $f.Extent.Text
+    if ($f.Name -notin $cleaners) { continue }
+    foreach ($call in $f.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+        $given = @($call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
+        if ($call.GetCommandName() -in 'Remove-Item', 'Get-ChildItem' -and @($given | Where-Object { $_ -like 'Rec*' }).Count -gt 0) {
+            $byPath.Add(('{0} in {1}' -f $call.GetCommandName(), $f.Name))
+        }
+    }
+}
+Test-Clean 'has its functions' ($cleaners -join ', ') (@($cleaners | Where-Object { $bodies.ContainsKey($_) }) -join ', ')
+Test-Clean 'goes through no folder by its path' '' ($byPath -join '; ')
+$through = @(
+    ([string]$bodies['Remove-EntryTree']).Contains('[WinMaint.HandleDelete]::RemoveTree(')
+    ([string]$bodies['Remove-OldFiles']).Contains('[WinMaint.HandleDelete]::RemoveOld(')
+    ([string]$bodies['Remove-Folder']).Contains('Remove-EntryTree ')
+)
+Test-Clean 'deletes an entry, the old files of a folder and a whole folder by handle' 'True|True|True' ($through -join '|')
+
 "$bad failure(s) in $($cases.Count) platform cases"
 exit $bad
