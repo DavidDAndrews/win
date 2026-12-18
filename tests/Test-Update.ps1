@@ -24,13 +24,15 @@
     counted.
 
     On Windows it also holds the cases of the delete by handle (WinMaint.HandleDelete),
-    which is what the Cleanup step deletes with there: a path longer than Windows takes, a
-    folder deeper than any path can name, links of every kind, the files of a folder by
-    age and by name (Remove-OldFiles), a folder removed outright (Remove-Folder), a link
-    on the way to a folder, and a folder that somebody swaps for a link while the delete is
-    under way. For the swap it holds a file with an oplock: the delete stands still at that
-    file until the test has made the swap. Run it as administrator there (a symbolic link
-    needs that) and with a work folder on a drive of the machine.
+    which is what the Cleanup step deletes with there: a path longer than most programs
+    take, a folder deeper than the delete goes, links of every kind, the files of a folder
+    by age and by name (Remove-OldFiles), a folder removed outright (Remove-Folder), a link
+    on the way to a folder, a folder that somebody swaps for a link while the delete is
+    under way, and what happens where the delete by handle cannot be compiled. For the
+    swap it holds a file with an oplock: the delete stands still at that file until the
+    test has made the swap. Run it as administrator there (a symbolic link needs that) and
+    with a work folder on a drive of the machine. With -ScriptPath and a version before
+    the delete by handle (up to 2026.12.17.1) these cases fail, as they should.
 
     The pure rules (what a kit list says, what is decided and said) are in Test-Platform.ps1.
     Exit code: the number of failures.
