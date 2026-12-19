@@ -1,14 +1,15 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.17.1",
+  "version": "2026.12.18.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1089621, "sha256": "08a0d9f74458696c3f6794eefda9b12fdff6cd5ccb7138efd0448c482b4d7dfa" }
+    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "c25b02d1f7fede81d44b66293c67ecb2282a9e4385b4e694c28a3c59098b7a66" }
   ],
   "notes": [
-    "Recycle bins: the bins of every account are emptied, on every fixed volume. Before, it was only the bin of the account the run belonged to.",
-    "An item in a bin that cannot be deleted (in use, or protected) no longer stops a run. Windows asked about it behind the window; now it stays and is named.",
-    "Disk Cleanup no longer stands still over such an item: a version before 2026.12.05 had left Windows' own emptying of the bin switched on in it.",
-    "A preview says how many items, of how many accounts, a real run would delete."
+    "Cleanup deletes nothing that a link leads to: a temp folder, a cache or a recycle bin that is a link, or is made one during a run, leads a delete nowhere else.",
+    "A link on the way to a folder that would be cleaned is named in the log, and the folder is left as it is.",
+    "The folder of Windows Installer (C:\\Config.Msi) is no longer removed: the installer needs it as it made it, and removes it itself.",
+    "The line after a clean-up says how many files went, and of how many when a program has some of them open.",
+    "A leftover folder that could not be removed is named in yellow. Before, the log said it was deleted."
   ],
-  "signature": "da8+zk5tX1BA4NsIARuQHr8R/xesIaxiHs5fpy/y3nwgLEE0QA9SSCstbJiuMI5iirm51S02EgfMabxwyRrpEzdMs/sKqnP1hbT9FCVerfKjYLu1Sl6vHY3hXshjrA4GYQ8OclKrCKqtdCSjYYbnm0CYI/1XcMTo9wrRiYP5DtlP1gxgco/nk1yVq8tO6/8zTAMW1Kaz+y23BpjxMFqkRJC897RZ9vc2HWJgGksBcee/1Tan+Q6Lmw4FNtId7NmtD4CxscE4e+M0RHKrS3uCDaBbKIPzd0DJRfJ19jNUr4gyaMTaYNMGdFCu8NWSgZLqYr5vaq94IdwsVaZbpWalwW6PO+fQi9QDfLwa5qIWH4nuLW6HWrn4r3SR2XXPhXDZeH7QZowujnhNljw7ZeuvUwdyokZbolhzoD8s0UHu4US3ZJoaB1JDuFA1nYd6vKSycUqEmOqfY/NMDUGC1OIcIdGUWg7KjrsYfpmtvAMWls9jdv29Y1k1yDo6Vcul+XLR"
+  "signature": "FiHZ0wuoEpw21gyM2EEaVBE95wZj1PPRHCgJdBUMhB2+P9HsZV0bKIFOVfjDT2J1mMedgyOju4GXwR3tqcp/sEZJCp9MxyESIEMcfXMUVUWdfkDWBAcvDAK78hmC3RmqyJadBBQJZEPEkhSPgWVjXJL/ehjv9JvhvO53+4+l5x8+fsjlPvtl0NZqODtajk46z37XrDH2jDWwmQ1SYtOT1DsIMOjGyv20z/He2tFsYG6qg7c4x3LsUWZ+sOMRS6sdso7OiOAx9K4bKQyFrCIPaSVsg2tvTmQ6rizZLz+O0M2V3qdBpmWYKTSj77EwyVpShZZb4u8kySVTyxWu9Cq4HyiwglH2dT5bdY0aE1fm2a5Xa0ViEKEdxUEo1msvNd4n44wlyq0MNdU6XFL3STYuJ/kINdnRdEy+NCOswoKR//iw/BcCDnl+GIJ42mmhl3JZbsODcC+A5U6SD8SnbzgrN8dhx9NYS5VDJhj+hfxHqPYZKu0NE3kXTmWIDZyBCcKB"
 }

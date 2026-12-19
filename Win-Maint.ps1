@@ -450,7 +450,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.17.1'
+$ScriptVersion = '2026.12.18.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -615,9 +615,15 @@ $UpdateAsideSuffix = '.old'
 # change a script that runs as administrator (see Invoke-FolderProtection).
 $FolderTrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 
-# Folders removed outright
+# Folders removed outright: what the installer of a driver or of a vendor's tool left in
+# the root of the system drive, and the performance logs. The folder of Windows Installer
+# (Config.Msi in the root of the system drive) is on purpose not among them; it was, up to
+# 2026.12.17.1. The installer keeps in it what it needs to undo an installation that
+# fails, makes it so that only the system and the administrators can write to it, and
+# removes it itself. Once a program with administrator rights has deleted it, anybody can
+# make it anew as their own, and what the installer then takes from it, it runs as the
+# system. tests/Test-Platform.ps1 fails if the folder is named in a command again.
 $LeftoverFolders = @(
-    (Join-Path $env:SystemDrive 'Config.Msi'),
     (Join-Path $env:SystemDrive 'Intel'),
     (Join-Path $env:SystemDrive 'Dell'),
     (Join-Path $env:SystemDrive 'PerfLogs')
@@ -2811,50 +2817,906 @@ function Invoke-VolumeRepair {
 #endregion
 
 #region Cleanup
-function Test-FolderEmpty {
-    # Whether a folder holds nothing at all. A folder that cannot be read counts as not
-    # empty. Asked without a pipeline: Get-ChildItem | Select-Object -First 1 -Wait would write a
-    # warning into PowerShell's own event log for every folder (see the gotchas).
-    param([string]$Path)
-    try {
-        $entries = [IO.Directory]::EnumerateFileSystemEntries($Path).GetEnumerator()
-        try { return (-not $entries.MoveNext()) }
-        finally { $entries.Dispose() }
+# What the Cleanup step deletes with (C# 5, the compiler Windows PowerShell 5.1 has). The
+# step runs as an administrator or as the system, and it deletes, with everything in them,
+# folders that an ordinary user can write to: the temporary files and caches of every
+# profile, the recycle bins, a folder in the root of the system drive. A delete that goes by
+# paths can be led astray there. Whoever owns such a folder can make a link of it, or of a
+# folder on the way to it, before the run or between two steps of the delete, and a path
+# that led into the folder a moment ago then leads to any other place on the machine, where
+# the run deletes what its account may delete. So nothing here goes by a path:
+#  - A folder is reached from its drive, folder by folder: each is opened from the handle of
+#    the one before it (NtCreateFile with a root folder), as what it is and never as what
+#    it points at (FILE_OPEN_REPARSE_POINT), and what the handle is open on is looked at
+#    before it is used. A link on the way ends it: what a link leads to is not touched.
+#  - A folder is listed through its handle, and every entry in it is opened from that
+#    handle in the same way. What a handle is open on decides what is done: a folder is
+#    gone through, anything else is deleted as what it is, a link as the link. So a folder
+#    that is swapped for a link after it was listed is not gone into, and a folder that is
+#    made a link while it is gone through leads nowhere: the handle stays on the folder it
+#    was opened on.
+#  - An entry is deleted through its handle (SetFileInformationByHandle): at once, read-only
+#    or not, where Windows can do that (FileDispositionInfoEx: Windows 10 1809 and later, on
+#    NTFS); elsewhere a read-only mark is taken off through the handle first, and the entry
+#    goes when the handle is closed.
+# Below the drive paths have no part in it, so a path longer than most programs take (260
+# characters) is nothing special. Nothing in it calls itself: the folders that are open are
+# kept in a list. And it goes no deeper than 2,000 folders below the folder it starts in;
+# what is deeper stays and is counted as not deleted. Every call on a folder costs Windows
+# the more the deeper the folder is, and a folder many thousands of folders deep, which
+# somebody can make on purpose in a moment, held a run up for minutes when tried (16,000
+# folders: three minutes to go down, and past a path of 32,767 characters Windows opens
+# nothing at all, from a handle either). A mounted volume in a folder that is deleted goes
+# as the link it is: the volume is not touched, and Windows' list of mounted folders keeps
+# its entry.
+$HandleDeleteSource = @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace WinMaint
+{
+    public sealed class HandleDeleteResult
+    {
+        // Whether the folder was reached: 0 it was; 1 it is not there; 2 a link is on the
+        // way to it, or it is one itself (Link names the link); 3 something on the way is
+        // not a folder; 4 Windows did not open it (Status is what it answered); 5 the path
+        // is not that of a folder on a drive (X:\folder)
+        public int Reached;
+        public string Link;
+        // The link is hidden and marked as system, as Windows' own links are
+        public bool OwnLink;
+        public int Status;
+        // Files that were deleted, or that would be (MeasureOld), and their bytes
+        public long Files;
+        public long Bytes;
+        // Folders that were deleted
+        public long Folders;
+        // Entries that could not be deleted
+        public long Kept;
     }
-    catch { return $false }
+
+    public static class HandleDelete
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct CountedText
+        {
+            public ushort Length;
+            public ushort Room;
+            public IntPtr Buffer;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ObjectName
+        {
+            public int Length;
+            public IntPtr Root;
+            public IntPtr Name;
+            public uint Attributes;
+            public IntPtr Security;
+            public IntPtr Quality;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatus
+        {
+            public IntPtr Status;
+            public IntPtr Information;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicInfo
+        {
+            public long Created;
+            public long Read;
+            public long Written;
+            public long Changed;
+            public uint Attributes;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct StandardInfo
+        {
+            public long Allocated;
+            public long Size;
+            public uint Names;
+            public byte Pending;
+            public byte Folder;
+        }
+
+        private sealed class Entry
+        {
+            public string Name;
+            public uint Attributes;
+            public long Written;
+            public long Size;
+        }
+
+        // A folder that is being gone through
+        private sealed class Level
+        {
+            public IntPtr Handle;
+            public uint Attributes;
+            // How many folders below the one the delete started in
+            public int Depth;
+            // The handle may be used to delete the folder, and to change its marks
+            public bool MayDelete;
+            public bool MayWrite;
+            // The folder goes when nothing in it stays
+            public bool Goes;
+            // It was opened without the right to delete it, and is opened once more, from
+            // its own handle, when it is to go
+            public bool Again;
+            // The folders in it that are still to be gone through; null until it was listed
+            public List<string> Folders;
+            public int Next;
+            // Entries in it that stay
+            public long Stays;
+        }
+
+        private sealed class Job
+        {
+            // Everything goes (an entry that is deleted). Otherwise: the files that were
+            // last written before Before and whose names fit Filter, and the folders that
+            // are left empty.
+            public bool Everything;
+            // Nothing is deleted: what would go is counted
+            public bool Count;
+            public long Before;
+            public string Filter;
+            public IntPtr Buffer;
+            public HandleDeleteResult Result;
+        }
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtCreateFile(out IntPtr handle, uint access, ref ObjectName name, out IoStatus status, IntPtr size, uint attributes, uint share, uint disposition, uint options, IntPtr ea, uint eaLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, out BasicInfo info, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, out StandardInfo info, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(IntPtr handle, int kind, IntPtr buffer, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(IntPtr handle, int kind, ref BasicInfo info, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(IntPtr handle, int kind, ref uint flags, int size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetFileInformationByHandle(IntPtr handle, int kind, ref byte delete, int size);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        // Rights asked for: to list a folder, to read and to change the marks of an entry
+        // (read-only, hidden), to delete it, and to wait for the answer of a call
+        private const uint ToList = 0x0001;
+        private const uint ToReadMarks = 0x0080;
+        private const uint ToWriteMarks = 0x0100;
+        private const uint ToDelete = 0x00010000;
+        private const uint ToWait = 0x00100000;
+        // How everything is opened: as what it is, a link as the link and never as what it
+        // points at (FILE_OPEN_REPARSE_POINT); every call waits for its answer
+        // (FILE_SYNCHRONOUS_IO_NONALERT); and with the rights of a backup where the process
+        // has them switched on (FILE_OPEN_FOR_BACKUP_INTENT), as Windows' own delete has it
+        private const uint Options = 0x00200000 | 0x00000020 | 0x00004000;
+        // The marks of an entry
+        private const uint IsReadOnly = 0x0001;
+        private const uint IsHidden = 0x0002;
+        private const uint IsSystem = 0x0004;
+        private const uint IsFolder = 0x0010;
+        private const uint IsLink = 0x0400;
+        // The marks that can be set on an entry: read-only, hidden, system, archive,
+        // temporary, offline and not indexed, and "normal", which stands for none of them
+        private const uint Settable = 0x31A7;
+        private const uint Normal = 0x0080;
+        // What Windows answers: access denied; somebody has it open and does not share it
+        private const int Denied = unchecked((int)0xC0000022);
+        private const int Shared = unchecked((int)0xC0000043);
+        private const int BadName = unchecked((int)0xC0000033);
+        private const int BufferSize = 65536;
+        // How many folders below the one it starts in a delete goes. What is deeper stays.
+        private const int Deepest = 2000;
+
+        // No such name, no such path, no such file
+        private static bool NotThere(int status)
+        {
+            return status == unchecked((int)0xC0000034) || status == unchecked((int)0xC000003A) || status == unchecked((int)0xC000000F);
+        }
+
+        // Opens name in the folder that parent is open on; without a parent, name is the
+        // whole of a path, as Windows itself writes it (\??\C:\). An empty name opens what
+        // the parent's handle is open on, once more: no name is looked up then. What Windows
+        // answered: below zero when it did not open it.
+        private static int Open(IntPtr parent, string name, uint access, out IntPtr handle)
+        {
+            handle = IntPtr.Zero;
+            if ((name.Length == 0 && parent == IntPtr.Zero) || name.Length > 32000) { return BadName; }
+            IntPtr text = Marshal.StringToHGlobalUni(name);
+            IntPtr counted = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(CountedText)));
+            try
+            {
+                CountedText value = new CountedText();
+                value.Length = (ushort)(name.Length * 2);
+                value.Room = (ushort)(name.Length * 2 + 2);
+                value.Buffer = text;
+                Marshal.StructureToPtr(value, counted, false);
+                ObjectName what = new ObjectName();
+                what.Length = Marshal.SizeOf(typeof(ObjectName));
+                what.Root = parent;
+                what.Name = counted;
+                // Whatever the case of the letters, as everywhere in Windows
+                what.Attributes = 0x40;
+                IoStatus io;
+                // Shared with everybody; only what is there is opened, nothing is made
+                int status = NtCreateFile(out handle, access, ref what, out io, IntPtr.Zero, 0, 7, 1, Options, IntPtr.Zero, 0);
+                if (status < 0) { handle = IntPtr.Zero; }
+                return status;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(counted);
+                Marshal.FreeHGlobal(text);
+            }
+        }
+
+        // Whether a name is the name of one entry and nothing else: not empty, and with
+        // nothing in it that Windows reads as a path (\ and /) or as a part of a file (:).
+        // Windows gives no entry such a name, but a disk that was written elsewhere can hold
+        // one, and to Windows a name with a \ in it is a path: it would open what is in a
+        // folder of the first part's name, and follow that folder if it is a link.
+        private static bool OneName(string name)
+        {
+            return name.Length > 0 && name.IndexOf('\\') < 0 && name.IndexOf('/') < 0 && name.IndexOf(':') < 0 && name.IndexOf('\0') < 0;
+        }
+
+        // What the handle is open on: its marks, and when it was last written
+        private static bool Marks(IntPtr handle, out BasicInfo info)
+        {
+            return GetFileInformationByHandleEx(handle, 0, out info, Marshal.SizeOf(typeof(BasicInfo)));
+        }
+
+        // Deletes what the handle is open on. First the way that takes it away at once and
+        // does not mind a read-only mark (FileDispositionInfoEx with POSIX_SEMANTICS and
+        // IGNORE_READONLY_ATTRIBUTE). Where Windows or the file system does not know that
+        // way, the read-only mark is taken off through the handle, which is the mark of
+        // the entry itself, of a link too, and the entry is marked as deleted: it goes when
+        // the handle is closed. The mark is the file's own, not the name's: where the file
+        // has another name elsewhere, or could not be deleted after all, the mark is put
+        // back, so that nothing is changed about a file that stays.
+        private static bool Unlink(IntPtr handle, uint attributes, bool mayWrite)
+        {
+            uint flags = 0x13;
+            if (SetFileInformationByHandle(handle, 21, ref flags, 4)) { return true; }
+            // A folder that is not empty: no other way deletes it either
+            if (Marshal.GetLastWin32Error() == 145) { return false; }
+            int size = Marshal.SizeOf(typeof(BasicInfo));
+            bool cleared = false;
+            bool named = false;
+            if ((attributes & IsReadOnly) != 0 && mayWrite)
+            {
+                StandardInfo about;
+                named = GetFileInformationByHandleEx(handle, 1, out about, Marshal.SizeOf(typeof(StandardInfo))) && about.Names > 1;
+                BasicInfo marks = new BasicInfo();
+                marks.Attributes = (attributes & Settable & ~IsReadOnly & ~Normal) | (attributes & IsFolder);
+                if (marks.Attributes == 0) { marks.Attributes = Normal; }
+                cleared = SetFileInformationByHandle(handle, 0, ref marks, size);
+            }
+            bool gone;
+            flags = 0x3;
+            if (SetFileInformationByHandle(handle, 21, ref flags, 4))
+            {
+                gone = true;
+            }
+            else if (Marshal.GetLastWin32Error() == 145)
+            {
+                gone = false;
+            }
+            else
+            {
+                byte yes = 1;
+                gone = SetFileInformationByHandle(handle, 4, ref yes, 1);
+            }
+            if (cleared && (named || !gone))
+            {
+                BasicInfo back = new BasicInfo();
+                back.Attributes = (attributes & Settable & ~Normal) | (attributes & IsFolder);
+                SetFileInformationByHandle(handle, 0, ref back, size);
+            }
+            return gone;
+        }
+
+        // Whether a name fits a pattern with * (any characters) and ? (any one character),
+        // whatever the case of the letters
+        private static bool Fits(string name, string pattern)
+        {
+            if (String.IsNullOrEmpty(pattern) || pattern == "*" || pattern == "*.*") { return true; }
+            int n = 0;
+            int p = 0;
+            int star = -1;
+            int mark = 0;
+            while (n < name.Length)
+            {
+                if (p < pattern.Length && (pattern[p] == '?' || Char.ToUpperInvariant(pattern[p]) == Char.ToUpperInvariant(name[n])))
+                {
+                    n++;
+                    p++;
+                }
+                else if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = p;
+                    p++;
+                    mark = n;
+                }
+                else if (star >= 0)
+                {
+                    p = star + 1;
+                    mark++;
+                    n = mark;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+            while (p < pattern.Length && pattern[p] == '*') { p++; }
+            return p == pattern.Length;
+        }
+
+        // Reads the next entries of the folder the handle is open on. False when there are
+        // no more, and when the folder cannot be listed.
+        private static bool Read(IntPtr handle, bool first, IntPtr buffer, List<Entry> found)
+        {
+            found.Clear();
+            // FileIdBothDirectoryRestartInfo for the first entries, FileIdBothDirectoryInfo
+            // for those after them
+            if (!GetFileInformationByHandleEx(handle, first ? 11 : 10, buffer, BufferSize)) { return false; }
+            long at = buffer.ToInt64();
+            while (true)
+            {
+                int next = Marshal.ReadInt32(new IntPtr(at));
+                int length = Marshal.ReadInt32(new IntPtr(at + 60));
+                string name = Marshal.PtrToStringUni(new IntPtr(at + 104), length / 2);
+                if (name != "." && name != "..")
+                {
+                    Entry entry = new Entry();
+                    entry.Name = name;
+                    entry.Written = Marshal.ReadInt64(new IntPtr(at + 24));
+                    entry.Size = Marshal.ReadInt64(new IntPtr(at + 40));
+                    entry.Attributes = (uint)Marshal.ReadInt32(new IntPtr(at + 56));
+                    found.Add(entry);
+                }
+                if (next == 0) { break; }
+                at += next;
+            }
+            return true;
+        }
+
+        // Deletes one entry of a folder: opened from the folder's handle, and what the
+        // handle is open on decides. With everything, a file or a link of any kind is
+        // deleted as what it is, and a folder is left for the caller to go through.
+        // Otherwise only a file that was last written before the moment is deleted.
+        // 0: it has gone; 1: it stays; 2: it is a folder to go through; 3: it was not there
+        private static int RemoveEntry(IntPtr parent, string name, bool everything, long before)
+        {
+            IntPtr handle;
+            bool mayWrite = true;
+            int status = Open(parent, name, ToDelete | ToReadMarks | ToWriteMarks | ToWait, out handle);
+            if (status == Denied)
+            {
+                // The right to delete can come from the folder alone, without the right to
+                // change the entry's marks
+                mayWrite = false;
+                status = Open(parent, name, ToDelete | ToReadMarks | ToWait, out handle);
+            }
+            if (status < 0)
+            {
+                if (NotThere(status)) { return 3; }
+                // Not to be opened for deleting: a program is at work in it, or the account
+                // may not delete it. If it is a folder, what is in it can still go, and the
+                // caller goes through it. What it is, is only asked here: whoever goes
+                // through it opens it again and looks for itself.
+                if (everything && (status == Denied || status == Shared) && Open(parent, name, ToReadMarks | ToWait, out handle) >= 0)
+                {
+                    BasicInfo seen;
+                    bool folder = Marks(handle, out seen) && (seen.Attributes & IsFolder) != 0 && (seen.Attributes & IsLink) == 0;
+                    CloseHandle(handle);
+                    if (folder) { return 2; }
+                }
+                return 1;
+            }
+            try
+            {
+                BasicInfo info;
+                if (!Marks(handle, out info)) { return 1; }
+                if ((info.Attributes & IsFolder) != 0)
+                {
+                    if (!everything) { return 1; }
+                    if ((info.Attributes & IsLink) == 0) { return 2; }
+                }
+                else if (!everything && info.Written >= before)
+                {
+                    // Written since it was listed
+                    return 1;
+                }
+                return Unlink(handle, info.Attributes, mayWrite) ? 0 : 1;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
+        // Goes through the entries of a folder: the folders in it are noted, to be gone
+        // through afterwards, and everything else is dealt with at once
+        private static void GoThrough(Job job, Level level, List<Entry> entries)
+        {
+            level.Folders = new List<string>();
+            bool first = true;
+            while (Read(level.Handle, first, job.Buffer, entries))
+            {
+                first = false;
+                foreach (Entry entry in entries)
+                {
+                    if (!OneName(entry.Name))
+                    {
+                        // More than the name of one entry (see OneName): not opened
+                        level.Stays++;
+                        if (job.Everything) { job.Result.Kept++; }
+                        continue;
+                    }
+                    bool folder = (entry.Attributes & IsFolder) != 0;
+                    if (folder && (entry.Attributes & IsLink) == 0)
+                    {
+                        level.Folders.Add(entry.Name);
+                        continue;
+                    }
+                    int done;
+                    if (job.Everything)
+                    {
+                        done = RemoveEntry(level.Handle, entry.Name, true, 0);
+                        if (done == 2) { level.Folders.Add(entry.Name); }
+                        if (done == 1)
+                        {
+                            level.Stays++;
+                            job.Result.Kept++;
+                        }
+                        continue;
+                    }
+                    // By age and name only files go. A link to a folder is neither gone
+                    // into nor deleted.
+                    if (folder || entry.Written >= job.Before || !Fits(entry.Name, job.Filter))
+                    {
+                        level.Stays++;
+                        continue;
+                    }
+                    if (job.Count)
+                    {
+                        job.Result.Files++;
+                        job.Result.Bytes += entry.Size;
+                        continue;
+                    }
+                    done = RemoveEntry(level.Handle, entry.Name, false, job.Before);
+                    if (done == 0)
+                    {
+                        job.Result.Files++;
+                        job.Result.Bytes += entry.Size;
+                    }
+                    if (done == 1)
+                    {
+                        level.Stays++;
+                        job.Result.Kept++;
+                    }
+                }
+            }
+        }
+
+        // Opens a folder that was listed, to go through it. What the handle is open on
+        // decides here too: a link or a file that has taken the folder's place since it
+        // was listed is not gone into. Null when there is nothing to go through.
+        private static Level Enter(Job job, Level parent, string name)
+        {
+            if (parent.Depth >= Deepest)
+            {
+                parent.Stays++;
+                if (job.Everything) { job.Result.Kept++; }
+                return null;
+            }
+            IntPtr handle;
+            bool mayDelete = job.Everything;
+            bool mayWrite = job.Everything;
+            bool listed = true;
+            int status;
+            if (!job.Everything)
+            {
+                // By age the folder is one that programs work in. It is opened to be listed
+                // and no more: while somebody holds the right to delete a folder, no program
+                // can make the folder its own. If it is left empty, it is opened once more
+                // to be deleted (Leave).
+                status = Open(parent.Handle, name, ToList | ToReadMarks | ToWait, out handle);
+            }
+            else
+            {
+                status = Open(parent.Handle, name, ToList | ToDelete | ToReadMarks | ToWriteMarks | ToWait, out handle);
+                if (status == Denied)
+                {
+                    mayWrite = false;
+                    status = Open(parent.Handle, name, ToList | ToDelete | ToReadMarks | ToWait, out handle);
+                }
+                if (status == Denied || status == Shared)
+                {
+                    // Not to be deleted itself (a program is at work in it, or the account
+                    // may not): what is in it can still go
+                    mayWrite = false;
+                    mayDelete = false;
+                    status = Open(parent.Handle, name, ToList | ToReadMarks | ToWait, out handle);
+                }
+                if (status == Denied && job.Everything)
+                {
+                    // Not to be listed: it can still be deleted as it stands, if it is empty
+                    listed = false;
+                    mayDelete = true;
+                    status = Open(parent.Handle, name, ToDelete | ToReadMarks | ToWait, out handle);
+                }
+            }
+            bool gone = false;
+            if (status < 0)
+            {
+                gone = NotThere(status);
+            }
+            else
+            {
+                BasicInfo info;
+                if (Marks(handle, out info))
+                {
+                    if (listed && (info.Attributes & IsFolder) != 0 && (info.Attributes & IsLink) == 0)
+                    {
+                        Level level = new Level();
+                        level.Handle = handle;
+                        level.Attributes = info.Attributes;
+                        level.Depth = parent.Depth + 1;
+                        level.MayDelete = mayDelete;
+                        level.MayWrite = mayWrite;
+                        level.Again = !job.Everything && !job.Count;
+                        level.Goes = true;
+                        return level;
+                    }
+                    // Not a folder to go through. Where everything goes, it is deleted as
+                    // what it is now: a link, a file, or a folder as it stands.
+                    if (job.Everything && mayDelete) { gone = Unlink(handle, info.Attributes, mayWrite); }
+                }
+                CloseHandle(handle);
+            }
+            if (!gone)
+            {
+                parent.Stays++;
+                if (job.Everything) { job.Result.Kept++; }
+            }
+            return null;
+        }
+
+        // Deletes a folder that was opened without the right to delete it: it is opened once
+        // more, from its own handle, so that no name is looked up and nothing else can be
+        // in its place. If it has been made a link meanwhile, it stays.
+        private static bool UnlinkAgain(IntPtr folder)
+        {
+            IntPtr handle;
+            bool mayWrite = true;
+            int status = Open(folder, "", ToDelete | ToReadMarks | ToWriteMarks | ToWait, out handle);
+            if (status == Denied)
+            {
+                mayWrite = false;
+                status = Open(folder, "", ToDelete | ToReadMarks | ToWait, out handle);
+            }
+            if (status < 0) { return false; }
+            try
+            {
+                BasicInfo info;
+                if (!Marks(handle, out info) || (info.Attributes & IsFolder) == 0 || (info.Attributes & IsLink) != 0) { return false; }
+                return Unlink(handle, info.Attributes, mayWrite);
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
+        // Closes a folder that has been gone through, and deletes it when it is to go and
+        // nothing in it stays
+        private static void Leave(Job job, Level level, Level parent)
+        {
+            bool gone = false;
+            if (level.Goes && !job.Count && level.Stays == 0)
+            {
+                if (level.MayDelete) { gone = Unlink(level.Handle, level.Attributes, level.MayWrite); }
+                else if (level.Again) { gone = UnlinkAgain(level.Handle); }
+            }
+            CloseHandle(level.Handle);
+            level.Handle = IntPtr.Zero;
+            if (!level.Goes) { return; }
+            if (gone)
+            {
+                job.Result.Folders++;
+                return;
+            }
+            if (parent != null) { parent.Stays++; }
+            if (job.Everything) { job.Result.Kept++; }
+        }
+
+        // Goes through a folder and the folders in it without calling itself: the folders
+        // that are open are kept in a list
+        private static void Walk(Job job, Level top)
+        {
+            Stack<Level> open = new Stack<Level>();
+            List<Entry> entries = new List<Entry>();
+            open.Push(top);
+            try
+            {
+                while (open.Count > 0)
+                {
+                    Level level = open.Peek();
+                    if (level.Folders == null) { GoThrough(job, level, entries); }
+                    if (level.Next < level.Folders.Count)
+                    {
+                        string name = level.Folders[level.Next];
+                        level.Next++;
+                        Level inner = Enter(job, level, name);
+                        if (inner != null) { open.Push(inner); }
+                        continue;
+                    }
+                    open.Pop();
+                    Leave(job, level, open.Count > 0 ? open.Peek() : null);
+                }
+            }
+            finally
+            {
+                // Only after an error nobody foresaw
+                foreach (Level left in open)
+                {
+                    if (left.Handle != IntPtr.Zero) { CloseHandle(left.Handle); }
+                }
+            }
+        }
+
+        // Opens the folder at path (or, with parentOnly, the folder that the last part of
+        // path is in, which leaf then names) from the drive, folder by folder: each is
+        // opened from the one before it, as what it is, and none of them may be a link.
+        // Zero when the folder was not reached; result.Reached says why.
+        private static IntPtr Reach(string path, bool parentOnly, uint access, HandleDeleteResult result, out string leaf)
+        {
+            leaf = null;
+            result.Reached = 5;
+            if (path == null) { return IntPtr.Zero; }
+            if (path.StartsWith("\\\\?\\", StringComparison.Ordinal)) { path = path.Substring(4); }
+            string[] parts = path.TrimEnd('\\').Split('\\');
+            string drive = parts[0];
+            if (drive.Length != 2 || drive[1] != ':' || !((drive[0] >= 'A' && drive[0] <= 'Z') || (drive[0] >= 'a' && drive[0] <= 'z'))) { return IntPtr.Zero; }
+            for (int i = 1; i < parts.Length; i++)
+            {
+                // Nothing that Windows would read as more than the name of one entry
+                string part = parts[i];
+                if (!OneName(part) || part == "." || part == "..") { return IntPtr.Zero; }
+            }
+            int last = parts.Length - 1;
+            if (parentOnly)
+            {
+                // A drive is no entry to delete
+                if (last < 1) { return IntPtr.Zero; }
+                leaf = parts[last];
+                last--;
+            }
+            uint through = ToReadMarks | ToWait;
+            string shown = drive + "\\";
+            IntPtr current;
+            int status = Open(IntPtr.Zero, "\\??\\" + drive + "\\", last == 0 ? access : through, out current);
+            for (int i = 0; ; i++)
+            {
+                if (status < 0)
+                {
+                    result.Reached = NotThere(status) ? 1 : 4;
+                    result.Status = status;
+                    return IntPtr.Zero;
+                }
+                BasicInfo info;
+                if (!Marks(current, out info))
+                {
+                    result.Reached = 4;
+                    result.Status = Marshal.GetLastWin32Error();
+                    CloseHandle(current);
+                    return IntPtr.Zero;
+                }
+                if ((info.Attributes & IsLink) != 0)
+                {
+                    result.Reached = 2;
+                    result.Link = shown;
+                    result.OwnLink = (info.Attributes & IsHidden) != 0 && (info.Attributes & IsSystem) != 0;
+                    CloseHandle(current);
+                    return IntPtr.Zero;
+                }
+                if ((info.Attributes & IsFolder) == 0)
+                {
+                    result.Reached = 3;
+                    CloseHandle(current);
+                    return IntPtr.Zero;
+                }
+                if (i == last)
+                {
+                    result.Reached = 0;
+                    return current;
+                }
+                IntPtr next;
+                status = Open(current, parts[i + 1], i + 1 == last ? access : through, out next);
+                CloseHandle(current);
+                current = next;
+                shown = (i == 0 ? shown : shown + "\\") + parts[i + 1];
+            }
+        }
+
+        // Deletes the entry at path: a file, a link as the link it is, or a folder with
+        // everything in it. Kept: how many entries could not be deleted.
+        public static HandleDeleteResult RemoveTree(string path)
+        {
+            HandleDeleteResult result = new HandleDeleteResult();
+            string leaf;
+            IntPtr parent = Reach(path, true, ToReadMarks | ToWait, result, out leaf);
+            if (parent == IntPtr.Zero)
+            {
+                // Not there: nothing to delete. Anything else: the entry stays.
+                if (result.Reached != 1) { result.Kept = 1; }
+                return result;
+            }
+            Job job = new Job();
+            job.Everything = true;
+            job.Result = result;
+            job.Buffer = Marshal.AllocHGlobal(BufferSize);
+            bool handed = false;
+            try
+            {
+                // The folder the entry is in is not listed, and it stays: of what is in it
+                // only the entry is dealt with
+                Level holder = new Level();
+                holder.Handle = parent;
+                holder.Folders = new List<string>();
+                int done = RemoveEntry(parent, leaf, true, 0);
+                if (done == 1) { result.Kept++; }
+                if (done == 2) { holder.Folders.Add(leaf); }
+                handed = true;
+                Walk(job, holder);
+            }
+            finally
+            {
+                if (!handed) { CloseHandle(parent); }
+                Marshal.FreeHGlobal(job.Buffer);
+            }
+            return result;
+        }
+
+        private static HandleDeleteResult Old(string folder, DateTime before, string filter, bool count)
+        {
+            HandleDeleteResult result = new HandleDeleteResult();
+            string leaf;
+            IntPtr handle = Reach(folder, false, ToList | ToReadMarks | ToWait, result, out leaf);
+            if (handle == IntPtr.Zero) { return result; }
+            Job job = new Job();
+            job.Count = count;
+            job.Before = before.ToFileTimeUtc();
+            job.Filter = filter;
+            job.Result = result;
+            job.Buffer = Marshal.AllocHGlobal(BufferSize);
+            try
+            {
+                Level top = new Level();
+                top.Handle = handle;
+                Walk(job, top);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(job.Buffer);
+            }
+            return result;
+        }
+
+        // The files in a folder, and in the folders in it, that were last written before a
+        // moment and whose names fit a pattern: how many, and their bytes. Nothing is
+        // changed.
+        public static HandleDeleteResult MeasureOld(string folder, DateTime before, string filter)
+        {
+            return Old(folder, before, filter, true);
+        }
+
+        // Deletes those files, and then the folders in the folder that are left empty.
+        // The folder itself stays.
+        public static HandleDeleteResult RemoveOld(string folder, DateTime before, string filter)
+        {
+            return Old(folder, before, filter, false);
+        }
+    }
+}
+'@
+
+# The links the clean-up has named in this run (Remove-OldFiles): each is named once
+$CleanupLinks = @{}
+
+function Initialize-HandleDelete {
+    # Compiles the delete by handle (WinMaint.HandleDelete) once per session and says whether
+    # it is there to delete with. Where it could not be compiled, the Cleanup step deletes
+    # nothing of what it deletes with it, and this says so, once, in yellow. The delete
+    # that was there before (PowerShell's commands and .NET calls, which go by paths) is on
+    # purpose not what a run falls back on then: whoever could bring the failure about (the
+    # compiler writes its files to a temporary folder, which everybody can fill when the
+    # run belongs to the system) would have the weakness back that this is there to close.
+    # Elsewhere than on Windows, where the script does not run and its tests do, it is
+    # never there; Remove-EntryTree has the .NET calls for that.
+    if ([IO.Path]::DirectorySeparatorChar -ne '\') { return $false }
+    if ('WinMaint.HandleDelete' -as [type]) { return $true }
+    if ($script:HandleDeleteMissing) { return $false }
+    try {
+        Add-Type -TypeDefinition $HandleDeleteSource -Language CSharp -ErrorAction Stop
+        return $true
+    }
+    catch {
+        $script:HandleDeleteMissing = $true
+        Write-Info ('Temporary files, caches, leftover folders and the recycle bins are left as they are in this run: what deletes them could not be set up ({0}).' -f ([string]$_.Exception.Message).Trim().TrimEnd('.')) Yellow
+        return $false
+    }
 }
 
 function Remove-OldFiles {
-    # Deletes files under each path (wildcards allowed) last written before the cutoff, then the
-    # folders left empty. One -WhatIf line per folder instead of one per file.
+    # Deletes the files under each path (wildcards allowed) that were last written before
+    # the cutoff and whose names fit -Filter, then the folders left empty. One -WhatIf line
+    # per folder instead of one per file. With the delete by handle (see
+    # $HandleDeleteSource): the files are counted and deleted from the folder's own handle,
+    # a link in the folder is neither gone into nor deleted, and a folder that a link leads
+    # to, or that is one, is not cleaned at all. Such a link is named, once in a run;
+    # Windows' own links for older programs (Default User, All Users: hidden and marked as
+    # system) are passed over without a word. The line afterwards says what went, and of
+    # how many when a program had some of the files open.
     param([string[]]$Path, [int]$OlderThanDays = 0, [string]$Filter = '*')
+    if (-not (Initialize-HandleDelete)) { return }
     $cutoff = (Get-Date).AddDays(-$OlderThanDays)
     foreach ($pattern in $Path) {
         foreach ($folder in @(Get-Item -Path $pattern -Force -ErrorAction SilentlyContinue)) {
             if (-not $folder.PSIsContainer) { continue }
-            $files = @(Get-ChildItem -LiteralPath $folder.FullName -Filter $Filter -File -Recurse -Force -ErrorAction SilentlyContinue |
-                    Where-Object { $_.LastWriteTime -lt $cutoff })
-            if (-not $files) { continue }
-            $bytes = ($files | Measure-Object -Property Length -Sum).Sum
+            $found = [WinMaint.HandleDelete]::MeasureOld($folder.FullName, $cutoff, $Filter)
+            if ($found.Reached -eq 2) {
+                $link = [string]$found.Link
+                if (-not $found.OwnLink -and -not $CleanupLinks.ContainsKey($link)) {
+                    $CleanupLinks[$link] = $true
+                    Write-Info ('{0} is a link, and the clean-up deletes nothing that a link leads to.' -f $link) Yellow
+                }
+                continue
+            }
+            if ($found.Reached -ne 0) {
+                Write-Verbose ('{0} was not cleaned ({1}, 0x{2:X8}).' -f $folder.FullName, $found.Reached, $found.Status)
+                continue
+            }
+            if ($found.Files -eq 0) { continue }
             $age = if ($OlderThanDays -gt 0) { ' older than {0} day(s)' -f $OlderThanDays } else { '' }
-            if (-not (Confirm-Action $folder.FullName ('Delete {0} file(s){1}, {2}' -f $files.Count, $age, (Format-Size $bytes)))) { continue }
+            if (-not (Confirm-Action $folder.FullName ('Delete {0} file(s){1}, {2}' -f $found.Files, $age, (Format-Size $found.Bytes)))) { continue }
 
-            $files | Remove-Item -Force -ErrorAction SilentlyContinue -WhatIf:$false
-            Get-ChildItem -LiteralPath $folder.FullName -Directory -Recurse -Force -ErrorAction SilentlyContinue |
-                Sort-Object { $_.FullName.Length } -Descending |
-                Where-Object { Test-FolderEmpty $_.FullName } |
-                Remove-Item -Force -ErrorAction SilentlyContinue -WhatIf:$false
-            Write-Info ('{0}: {1} file(s), {2}' -f $folder.FullName, $files.Count, (Format-Size $bytes))
+            $gone = [WinMaint.HandleDelete]::RemoveOld($folder.FullName, $cutoff, $Filter)
+            if ($gone.Files -ge $found.Files) { Write-Info ('{0}: {1} file(s), {2}' -f $folder.FullName, $gone.Files, (Format-Size $gone.Bytes)) }
+            else {
+                # Temporary files that a program has open are nothing unusual: said, but not in yellow
+                Write-Info ('{0}: {1} of {2} file(s), {3} of {4} (the rest is in use, or protected)' -f $folder.FullName, $gone.Files, $found.Files, (Format-Size $gone.Bytes), (Format-Size $found.Bytes))
+            }
         }
     }
 }
 
 function Remove-Folder {
+    # Deletes a folder with everything in it (Remove-EntryTree, so never what a link in it
+    # points at; a link in the place of the folder goes as the link it is)
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return }
     if (Confirm-Action $Path 'Delete folder') {
-        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false
-        Write-Info ('Deleted {0}' -f $Path)
+        $kept = Remove-EntryTree -Path $Path
+        if ($kept -eq 0) { Write-Info ('Deleted {0}' -f $Path) }
+        else { Write-Info ('{0} is still there: {1} of its entries could not be deleted.' -f $Path, $kept) Yellow }
     }
 }
 
@@ -3014,13 +3876,27 @@ function Get-RecycleBinResult {
 function Remove-EntryTree {
     # Deletes a file, or a folder with everything in it, and returns how many entries
     # could not be deleted. What a link points at is never touched: a junction, a symbolic
-    # link or a mounted volume is deleted as the link it is, and no folder is looked into
-    # before Windows has refused to delete it as it stands, which it does not refuse a
-    # link for what is behind it. A deleted folder can hold links to folders that are in
-    # use (the packages of a development project are such links). .NET calls: they take
-    # the long form of a path, which has no limit on its length, and a -WhatIf preference
-    # does not stop them, so this is called only where a deletion is under way.
+    # link or a mounted volume is deleted as the link it is. A deleted folder can hold
+    # links to folders that are in use (the packages of a development project are such
+    # links). On Windows this is the delete by handle (see $HandleDeleteSource): the folder
+    # the entry is in is reached from the drive without a link on the way, and everything
+    # below it is opened from the folder it is in, so that nobody can lead the delete to
+    # another place while it is under way. An entry that a link leads to is not deleted,
+    # and counts as one that could not be. A -WhatIf preference does not stop any of it,
+    # so this is called only where a deletion is under way.
     param([string]$Path)
+    if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+        # Without the delete by handle nothing is deleted (see Initialize-HandleDelete)
+        if (-not (Initialize-HandleDelete)) { return 1 }
+        try { return [int][Math]::Min([double][int]::MaxValue, [double]([WinMaint.HandleDelete]::RemoveTree($Path).Kept)) }
+        catch {
+            Write-Verbose ('{0}: {1}' -f $Path, $_.Exception.Message)
+            return 1
+        }
+    }
+    # Elsewhere than on Windows, where the script does not run and its tests do: .NET calls,
+    # which go by paths. No folder is looked into before the system has refused to delete
+    # it as it stands, which it does not refuse a link for what is behind it.
     try { $attributes = [IO.File]::GetAttributes($Path) }
     catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return 0 }
     catch { return 1 }
@@ -3121,10 +3997,12 @@ function Invoke-RecycleBinCleanup {
     # goes on showing a full bin until that person signs in again, though the bin's window
     # shows what is there (seen on Windows 11, 2026-12-17). Nothing is done about
     # permissions: what the account of the run may not delete stays, with the note about
-    # it, so that its owner still sees it in the Recycle Bin, and it is named. That is on
-    # purpose. A bin is a folder its owner can write to, and a delete that sets
-    # permissions aside there (the restore privilege) could be turned against files
-    # elsewhere.
+    # it, so that its owner still sees it in the Recycle Bin, and it is named. That was
+    # decided while the delete went by paths: a bin is a folder its owner can write to,
+    # and a delete that sets permissions aside there (the restore privilege) could have
+    # been turned against files elsewhere. The delete by handle cannot be turned that
+    # way; the privilege is still not switched on, which is the owner's to decide.
+    if (-not (Initialize-HandleDelete)) { return }
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     # For the size of a deleted folder; without it the sizes are least sizes
     try { Initialize-FolderScan } catch { Write-Verbose ('The deleted folders in the recycle bins are not measured: {0}' -f $_.Exception.Message) }
