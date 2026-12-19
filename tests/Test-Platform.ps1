@@ -956,5 +956,24 @@ $through = @(
 )
 Test-Clean 'deletes an entry, the old files of a folder and a whole folder by handle' 'True|True|True' ($through -join '|')
 
+# The folders the Cleanup step removes outright are leftovers that nothing needs: what the
+# installer of a driver or of a vendor's tool unpacked into the root of the system drive
+# and left there (C:\Intel, C:\Dell), and C:\PerfLogs. The folder of Windows Installer,
+# C:\Config.Msi, is not one of them and must not come back. The installer keeps in it
+# what it needs to undo an installation that fails, makes it so that only the system and
+# the administrators can write to it, and removes it itself. When a program with
+# administrator rights deletes it, anybody can make the folder anew as their own, and
+# what the installer then takes from it, it runs as the system (Zero Day Initiative,
+# "Abusing Arbitrary File Deletes to Escalate Privilege and Other Great Tricks", 2022).
+# Up to 2026.12.17.1 the step deleted the folder at every real run. So the list is checked
+# as it stands, and no command of the script may name the folder.
+$leftover = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$LeftoverFolders' }, $false) | Select-Object -First 1 -Wait
+$quoted = { param($n) ($n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and [string]$n.StringConstantType -ne 'BareWord') -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }
+$names = @()
+if ($leftover) { $names = @($leftover.Right.FindAll($quoted, $true) | ForEach-Object { $_.Value }) }
+Test-Clean 'removes these leftover folders outright, and not the folder of Windows Installer' 'Intel, Dell, PerfLogs' ($names -join ', ')
+$named = @($ast.FindAll($quoted, $true) | Where-Object { [string]$_.Value -match 'Config\.Msi' })
+Test-Clean 'has no command that names the folder of Windows Installer' '0' ([string]$named.Count)
+
 "$bad failure(s) in $($cases.Count) platform cases"
 exit $bad

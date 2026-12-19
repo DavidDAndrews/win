@@ -450,7 +450,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.17.1'
+$ScriptVersion = '2026.12.18.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -615,9 +615,15 @@ $UpdateAsideSuffix = '.old'
 # change a script that runs as administrator (see Invoke-FolderProtection).
 $FolderTrustedSids = @('S-1-5-18', 'S-1-5-32-544', 'S-1-3-0', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
 
-# Folders removed outright
+# Folders removed outright: what the installer of a driver or of a vendor's tool left in
+# the root of the system drive, and the performance logs. The folder of Windows Installer
+# (Config.Msi in the root of the system drive) is on purpose not among them; it was, up to
+# 2026.12.17.1. The installer keeps in it what it needs to undo an installation that
+# fails, makes it so that only the system and the administrators can write to it, and
+# removes it itself. Once a program with administrator rights has deleted it, anybody can
+# make it anew as their own, and what the installer then takes from it, it runs as the
+# system. tests/Test-Platform.ps1 fails if the folder is named in a command again.
 $LeftoverFolders = @(
-    (Join-Path $env:SystemDrive 'Config.Msi'),
     (Join-Path $env:SystemDrive 'Intel'),
     (Join-Path $env:SystemDrive 'Dell'),
     (Join-Path $env:SystemDrive 'PerfLogs')
