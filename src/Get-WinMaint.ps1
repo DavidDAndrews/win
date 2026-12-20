@@ -23,11 +23,11 @@
     others than administrators can change what is in it.
 
     Run it again to upgrade: a Win-Maint on the machine that is older than the kit is
-    replaced, one that is newer is kept. The version before Win-Maint (PS-FixW11.ps1 in
-    C:\SVC, with its "Maintenance" shortcut) is removed where it is found, once the new one
-    is in place: the script, the batch file that started it and the shortcuts to them on any
-    desktop. A repair image in that folder is moved to Win-Maint's folder, which uses the
-    same file names. The folder C:\SVC itself stays, with whatever else is in it.
+    replaced, one that is newer is kept. The version before Win-Maint (a script in C:\SVC,
+    PS-FixW11.ps1 or, on a server, PS-FixWindows.ps1, with its "Maintenance" shortcut) is
+    removed where it is found, once the new one is in place: the script, the batch file that
+    started it and the shortcuts to them on any desktop. The folder C:\SVC itself stays,
+    with whatever else is in it, a Windows image too.
 
     To give options, run it as a script block. Whatever the launcher does not know itself is
     passed on to Win-Maint:
@@ -292,14 +292,17 @@
         $downloads = @()
 
         # The version before Win-Maint: PS-FixW11.ps1 in C:\SVC, started through
-        # Launch-FixW11.cmd and a "Maintenance" shortcut. With the new one in place it goes:
-        # the shortcuts to it on every desktop, the script and the batch file. A repair image
-        # in C:\SVC moves to Win-Maint's folder. The folder itself is left, with whatever
-        # else is in it: on some machines other things are kept there, with shortcuts that
-        # point at them (the owner, 2026-12-20). Up to 2026.12.18.1 the folder was deleted
-        # with everything in it. What cannot be removed is said and does not stop this. The
-        # same for the batch file an earlier Win-Maint kit was started with, and the desktop
-        # shortcuts to it: the shortcut starts the script itself now.
+        # Launch-FixW11.cmd and a "Maintenance" shortcut. It was not called the same
+        # everywhere (PS-FixWindows.ps1 on a server), so it is known by the part of the name
+        # that stays: PS-FixW*.ps1 and Launch-FixW*.cmd. With the new one in place it goes:
+        # the shortcuts to it on every desktop, the script and the batch file. The folder
+        # itself is left, with whatever else is in it, a Windows image too: on some machines
+        # other things are kept there, with shortcuts that point at them (the owner,
+        # 2026-12-20). Up to 2026.12.18.1 a Windows image in it was moved to Win-Maint's
+        # folder and the folder was then deleted with everything in it. What cannot be
+        # removed is said and does not stop this. The same for the batch file an earlier
+        # Win-Maint kit was started with, and the desktop shortcuts to it: the shortcut
+        # starts the script itself now.
         if ($true) {
             try {
                 $old = Join-Path $env:SystemDrive 'SVC'
@@ -324,24 +327,17 @@
                     foreach ($item in @(Get-ChildItem -LiteralPath $desktop -Filter '*.lnk' -Force -ErrorAction SilentlyContinue)) {
                         $link = $shell.CreateShortcut($item.FullName)
                         $points = '{0} {1}' -f $link.TargetPath, $link.Arguments
-                        if (($removeOld -and $points -match '\\SVC\\(Launch-FixW11|PS-FixW11)') -or ([string]$link.TargetPath -ieq $batch)) {
+                        if (($removeOld -and $points -match '\\SVC\\(Launch-FixW|PS-FixW)') -or ([string]$link.TargetPath -ieq $batch)) {
                             Remove-Item -LiteralPath $item.FullName -Force
                             & $say ('Removed the shortcut to the earlier version: {0}' -f $item.FullName)
                         }
                     }
                 }
                 $marks = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Name -like 'PS-FixW11*.ps1' -or $_.Name -like 'Launch-FixW11*.cmd' })
+                        Where-Object { $_.Name -like 'PS-FixW*.ps1' -or $_.Name -like 'Launch-FixW*.cmd' })
                 if ($removeOld -and $marks.Count -gt 0 -and $old.TrimEnd('\') -ine $folder.TrimEnd('\')) {
-                    foreach ($image in @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue | Where-Object { '.iso', '.esd', '.wim' -contains $_.Extension })) {
-                        $to = Join-Path $folder $image.Name
-                        if (-not (Test-Path -LiteralPath $to)) {
-                            Move-Item -LiteralPath $image.FullName -Destination $to
-                            & $say ('Moved its repair image to {0}: {1}' -f $folder, $image.Name)
-                        }
-                    }
                     foreach ($mark in $marks) { Remove-Item -LiteralPath $mark.FullName -Force }
-                    & $say ('Removed the earlier version (PS-FixW11) from {0}. The folder and what else is in it are left as they are.' -f $old)
+                    & $say ('Removed the earlier version from {0}: {1}. The folder and what else is in it are left as they are.' -f $old, (@($marks | ForEach-Object { $_.Name }) -join ', '))
                 }
             }
             catch { & $say ('The earlier version was not removed completely: {0}' -f $_.Exception.Message) Yellow }

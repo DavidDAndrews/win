@@ -981,7 +981,9 @@ Test-Clean 'has no command that names the folder of Windows Installer' '0' ([str
 # machines other things are kept there, and shortcuts point at them (the owner, 2026-12-20).
 # Up to 2026.12.18.1 it deleted the folder with everything in it, by its path, a folder that
 # anybody may make in the root of the system drive where it is not there. So the launcher
-# has no command that deletes a folder with what is in it.
+# has no command that deletes a folder with what is in it. And it takes nothing else out of
+# the folder: up to 2026.12.18.1 a Windows image in it (.iso, .esd, .wim) was moved to
+# Win-Maint's folder, which the owner does not want either ("dont move the windows image").
 $launcherPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $ScriptPath).Path -Parent) 'Get-WinMaint.ps1'
 if (Test-Path -LiteralPath $launcherPath) {
     $launcher = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$null, [ref]$null)
@@ -991,6 +993,27 @@ if (Test-Path -LiteralPath $launcherPath) {
         })
     if ($whole.Count -gt 0) { $bad++; 'FAIL the launcher deletes a folder with what is in it: line {0}' -f (@($whole | ForEach-Object { $_.Extent.StartLineNumber }) -join ', ') }
     else { 'ok   the launcher deletes no folder with what is in it' }
+    $texts = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true))
+    $images = @($texts | Where-Object { '.iso', '.esd', '.wim' -contains [string]$_.Value })
+    if ($images.Count -gt 0) { $bad++; 'FAIL the launcher looks for a Windows image to take out of the old version''s folder: line {0}' -f (@($images | ForEach-Object { $_.Extent.StartLineNumber } | Select-Object -Unique) -join ', ') }
+    else { 'ok   the launcher leaves a Windows image in the old version''s folder where it is' }
+    # The old script was not called the same everywhere: PS-FixW11.ps1 on Windows 11, and
+    # PS-FixWindows.ps1 was found on a server (the owner, 2026-12-20: "the FixW11 might have
+    # a different name for other versions of the Script like for servers"). The launcher
+    # knows the script and the batch file that started it by the part of the name they
+    # share, and nothing else in the folder by it.
+    $patterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^(PS|Launch)-Fix.*\.(ps1|cmd)$' } | Select-Object -Unique)
+    $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixWindows.ps1', 'Launch-FixW11.cmd', 'Launch-FixWindows.cmd'
+    $other = 'PS-FixPrinters.ps1', 'PS-Other.ps1', 'Launch-Backup.cmd', 'notes.txt', 'W11-24H2.iso'
+    $missed = @($known | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -eq 0 })
+    $taken = @($other | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -gt 0 })
+    if ($missed.Count -gt 0 -or $taken.Count -gt 0) { $bad++; 'FAIL the launcher knows the old script and its batch file by every name they have had: not known [{0}], taken for them [{1}], patterns [{2}]' -f ($missed -join ', '), ($taken -join ', '), ($patterns -join ', ') }
+    else { 'ok   the launcher knows the old script and its batch file by every name they have had, and nothing else by it' }
+    $pointer = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -like '*\\SVC\\*' } | Select-Object -Unique)
+    $hits = @('C:\SVC\Launch-FixW11.cmd ', 'C:\SVC\Launch-FixWindows.cmd ', 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -File C:\SVC\PS-FixWindows.ps1' | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
+    $strays = @('C:\SVC\Tools\tool.cmd ', 'C:\SVC\PS-FixPrinters.ps1 ', 'C:\Win-Maint\Win-Maint.ps1 ' | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
+    if ($pointer.Count -ne 1 -or $hits.Count -ne 3 -or $strays.Count -ne 0) { $bad++; 'FAIL the launcher knows a shortcut to the old version by what it points at: {0} of 3 known, {1} others taken for one, pattern [{2}]' -f $hits.Count, $strays.Count, ($pointer -join ' | ') }
+    else { 'ok   the launcher knows a shortcut to the old version by what it points at, and no other shortcut' }
 }
 else { 'note the launcher is not beside this script ({0}): not looked at' -f $launcherPath }
 
