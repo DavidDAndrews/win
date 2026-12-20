@@ -38,7 +38,7 @@ Run the line again to **upgrade**: a Win-Maint that is older than the published 
 a newer one is kept, and nothing is replaced unless the whole download arrived and matched. The
 version before Win-Maint (`PS-FixW11.ps1` in `C:\SVC`, with its **Maintenance** shortcut) is
 removed where it is found, once the new one is in place; a repair image in that folder is moved
-to `C:\Win-Maint`.
+to `C:\Win-Maint`. The folder `C:\SVC` itself stays, with whatever else is in it.
 
 A line that ends in `| iex` cannot take options (PowerShell gives a text that is run that way no
 arguments). To give some, run the same text as a script block:

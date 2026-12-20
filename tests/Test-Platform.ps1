@@ -975,5 +975,24 @@ Test-Clean 'removes these leftover folders outright, and not the folder of Windo
 $named = @($ast.FindAll($quoted, $true) | Where-Object { [string]$_.Value -match 'Config\.Msi' })
 Test-Clean 'has no command that names the folder of Windows Installer' '0' ([string]$named.Count)
 
+# The launcher (Get-WinMaint.ps1, beside the script) takes away the version before Win-Maint
+# where it finds it: the script PS-FixW11 and the batch file that started it, in C:\SVC, and
+# the shortcuts to them. The folder itself it leaves, with whatever else is in it: on some
+# machines other things are kept there, and shortcuts point at them (the owner, 2026-12-20).
+# Up to 2026.12.18.1 it deleted the folder with everything in it, by its path, a folder that
+# anybody may make in the root of the system drive where it is not there. So the launcher
+# has no command that deletes a folder with what is in it.
+$launcherPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $ScriptPath).Path -Parent) 'Get-WinMaint.ps1'
+if (Test-Path -LiteralPath $launcherPath) {
+    $launcher = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$null, [ref]$null)
+    $whole = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object {
+            $given = @($_.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
+            $_.GetCommandName() -eq 'Remove-Item' -and @($given | Where-Object { $_ -like 'Rec*' }).Count -gt 0
+        })
+    if ($whole.Count -gt 0) { $bad++; 'FAIL the launcher deletes a folder with what is in it: line {0}' -f (@($whole | ForEach-Object { $_.Extent.StartLineNumber }) -join ', ') }
+    else { 'ok   the launcher deletes no folder with what is in it' }
+}
+else { 'note the launcher is not beside this script ({0}): not looked at' -f $launcherPath }
+
 "$bad failure(s) in $($cases.Count) platform cases"
 exit $bad

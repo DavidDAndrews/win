@@ -25,8 +25,9 @@
     Run it again to upgrade: a Win-Maint on the machine that is older than the kit is
     replaced, one that is newer is kept. The version before Win-Maint (PS-FixW11.ps1 in
     C:\SVC, with its "Maintenance" shortcut) is removed where it is found, once the new one
-    is in place: the shortcuts to it on any desktop and its folder. A repair image in that
-    folder is moved to Win-Maint's folder, which uses the same file names.
+    is in place: the script, the batch file that started it and the shortcuts to them on any
+    desktop. A repair image in that folder is moved to Win-Maint's folder, which uses the
+    same file names. The folder C:\SVC itself stays, with whatever else is in it.
 
     To give options, run it as a script block. Whatever the launcher does not know itself is
     passed on to Win-Maint:
@@ -292,11 +293,13 @@
 
         # The version before Win-Maint: PS-FixW11.ps1 in C:\SVC, started through
         # Launch-FixW11.cmd and a "Maintenance" shortcut. With the new one in place it goes:
-        # the shortcuts to it on every desktop, and its folder, which that script made for
-        # itself (its logs and its copies of the event logs are in it). A repair image in it
-        # moves to Win-Maint's folder. What cannot be removed is said and does not stop this.
-        # The same for the batch file an earlier Win-Maint kit was started with, and the
-        # desktop shortcuts to it: the shortcut starts the script itself now.
+        # the shortcuts to it on every desktop, the script and the batch file. A repair image
+        # in C:\SVC moves to Win-Maint's folder. The folder itself is left, with whatever
+        # else is in it: on some machines other things are kept there, with shortcuts that
+        # point at them (the owner, 2026-12-20). Up to 2026.12.18.1 the folder was deleted
+        # with everything in it. What cannot be removed is said and does not stop this. The
+        # same for the batch file an earlier Win-Maint kit was started with, and the desktop
+        # shortcuts to it: the shortcut starts the script itself now.
         if ($true) {
             try {
                 $old = Join-Path $env:SystemDrive 'SVC'
@@ -327,7 +330,7 @@
                         }
                     }
                 }
-                $marks = @(Get-ChildItem -LiteralPath $old -Force -ErrorAction SilentlyContinue |
+                $marks = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name -like 'PS-FixW11*.ps1' -or $_.Name -like 'Launch-FixW11*.cmd' })
                 if ($removeOld -and $marks.Count -gt 0 -and $old.TrimEnd('\') -ine $folder.TrimEnd('\')) {
                     foreach ($image in @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue | Where-Object { '.iso', '.esd', '.wim' -contains $_.Extension })) {
@@ -337,8 +340,8 @@
                             & $say ('Moved its repair image to {0}: {1}' -f $folder, $image.Name)
                         }
                     }
-                    Remove-Item -LiteralPath $old -Recurse -Force
-                    & $say ('Removed the earlier version (PS-FixW11) and its folder {0}' -f $old)
+                    foreach ($mark in $marks) { Remove-Item -LiteralPath $mark.FullName -Force }
+                    & $say ('Removed the earlier version (PS-FixW11) from {0}. The folder and what else is in it are left as they are.' -f $old)
                 }
             }
             catch { & $say ('The earlier version was not removed completely: {0}' -f $_.Exception.Message) Yellow }
