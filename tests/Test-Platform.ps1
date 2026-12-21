@@ -981,9 +981,8 @@ Test-Clean 'has no command that names the folder of Windows Installer' '0' ([str
 # machines other things are kept there, and shortcuts point at them (the owner, 2026-12-20).
 # Up to 2026.12.18.1 it deleted the folder with everything in it, by its path, a folder that
 # anybody may make in the root of the system drive where it is not there. So the launcher
-# has no command that deletes a folder with what is in it. And it takes nothing else out of
-# the folder: up to 2026.12.18.1 a Windows image in it (.iso, .esd, .wim) was moved to
-# Win-Maint's folder, which the owner does not want either ("dont move the windows image").
+# has no command that deletes a folder with what is in it. Of what else is in the folder it
+# takes one thing: the Windows ISO of the old version (see below). Nothing is moved.
 $launcherPath = Join-Path (Split-Path (Resolve-Path -LiteralPath $ScriptPath).Path -Parent) 'Get-WinMaint.ps1'
 if (Test-Path -LiteralPath $launcherPath) {
     $launcher = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$null, [ref]$null)
@@ -994,16 +993,39 @@ if (Test-Path -LiteralPath $launcherPath) {
     if ($whole.Count -gt 0) { $bad++; 'FAIL the launcher deletes a folder with what is in it: line {0}' -f (@($whole | ForEach-Object { $_.Extent.StartLineNumber }) -join ', ') }
     else { 'ok   the launcher deletes no folder with what is in it' }
     $texts = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true))
-    $images = @($texts | Where-Object { '.iso', '.esd', '.wim' -contains [string]$_.Value })
-    if ($images.Count -gt 0) { $bad++; 'FAIL the launcher looks for a Windows image to take out of the old version''s folder: line {0}' -f (@($images | ForEach-Object { $_.Extent.StartLineNumber } | Select-Object -Unique) -join ', ') }
-    else { 'ok   the launcher leaves a Windows image in the old version''s folder where it is' }
+    # The Windows image of the old version. The old script kept an ISO beside itself, under
+    # a name of its own for each Windows (W11PRO-25H2.ISO, W10PRO-1809.ISO, W2022.ISO,
+    # W2019-1809.ISO, ...), and Win-Maint never looks there: it works from an image that
+    # fits the machine, and fetches that when a repair needs one. So the ISO goes with the
+    # old version (the owner, 2026-12-20: "Let's not keep the ISO image that's inside of the
+    # folder, as a WIM image is what's used or an ESD image catered to the operating system
+    # that's running"). It is deleted, not moved: up to 2026.12.18.1 every .iso, .esd and
+    # .wim of the folder was moved to Win-Maint's folder, which the owner does not want
+    # ("dont move the windows image"). And it is known by its name: an image under another
+    # name, an .esd or a .wim is not the old version's, and stays like everything else in
+    # the folder.
+    $isoPatterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -like '*.iso' } | Select-Object -Unique)
+    $oldImages = 'W11PRO-25H2.ISO', 'W11PRO-24H2.ISO', 'W11PRO-21H2.ISO', 'W11Pro-25H2.iso', 'W10PRO-1809.ISO', 'W2022.ISO', 'W2022SC.ISO', 'W2022DE.ISO', 'W2019-1809.ISO', 'W2016-1607.ISO'
+    $otherImages = 'Win11_25H2_English_x64.iso', 'Windows.iso', 'SQLServer2022-x64-ENU.iso', 'Office.iso', 'WSUS.iso', 'W11PRO-25H2.esd', 'W11PRO-25H2.iso.txt', 'install.wim', 'PS-FixW11.ps1'
+    $missedImages = @($oldImages | Where-Object { $name = $_; @($isoPatterns | Where-Object { $name -like $_ }).Count -eq 0 })
+    $takenImages = @($otherImages | Where-Object { $name = $_; @($isoPatterns | Where-Object { $name -like $_ }).Count -gt 0 })
+    $otherKinds = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '\.(esd|wim)$' } | Select-Object -Unique)
+    if ($isoPatterns.Count -ne 1 -or $missedImages.Count -gt 0 -or $takenImages.Count -gt 0 -or $otherKinds.Count -gt 0) { $bad++; 'FAIL the launcher knows the Windows ISO of the old version by the names the old script gave it: not known [{0}], taken for one [{1}], patterns [{2}], other kinds of image named [{3}]' -f ($missedImages -join ', '), ($takenImages -join ', '), ($isoPatterns -join ', '), ($otherKinds -join ', ') }
+    else { 'ok   the launcher knows the Windows ISO of the old version by the names the old script gave it, and no other image' }
+    $moves = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -eq 'Move-Item' })
+    if ($moves.Count -ne 1) { $bad++; 'FAIL the launcher moves something besides a downloaded file into its place: {0} Move-Item commands' -f $moves.Count }
+    else { 'ok   the launcher moves nothing out of the old version''s folder: the ISO is deleted' }
     # The old script was not called the same everywhere: PS-FixW11.ps1 on Windows 11, and
     # PS-FixWindows.ps1 was found on a server (the owner, 2026-12-20: "the FixW11 might have
-    # a different name for other versions of the Script like for servers"). The launcher
+    # a different name for other versions of the Script like for servers"). The owner's own
+    # copies of the old version have one name for each Windows: PS-FixW10.ps1,
+    # PS-FixW2012R2.ps1, PS-FixW2016.ps1, PS-FixW2019.ps1 and PS-FixW2022.ps1, each with a
+    # batch file named the same way (Launch-FixW2019.cmd). The launcher
     # knows the script and the batch file that started it by the part of the name they
     # share, and nothing else in the folder by it.
     $patterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^(PS|Launch)-Fix.*\.(ps1|cmd)$' } | Select-Object -Unique)
-    $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixWindows.ps1', 'Launch-FixW11.cmd', 'Launch-FixWindows.cmd'
+    $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixWindows.ps1', 'PS-FixW10.ps1', 'PS-FixW2012R2.ps1', 'PS-FixW2016.ps1', 'PS-FixW2019.ps1', 'PS-FixW2022.ps1',
+        'Launch-FixW11.cmd', 'Launch-FixWindows.cmd', 'Launch-FixW10.cmd', 'Launch-FixW2012R2.cmd', 'Launch-FixW2016.cmd', 'Launch-FixW2019.cmd', 'Launch-FixW2022.cmd'
     $other = 'PS-FixPrinters.ps1', 'PS-Other.ps1', 'Launch-Backup.cmd', 'notes.txt', 'W11-24H2.iso'
     $missed = @($known | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -eq 0 })
     $taken = @($other | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -gt 0 })

@@ -26,8 +26,9 @@
     replaced, one that is newer is kept. The version before Win-Maint (a script in C:\SVC,
     PS-FixW11.ps1 or, on a server, PS-FixWindows.ps1, with its "Maintenance" shortcut) is
     removed where it is found, once the new one is in place: the script, the batch file that
-    started it and the shortcuts to them on any desktop. The folder C:\SVC itself stays,
-    with whatever else is in it, a Windows image too.
+    started it, the shortcuts to them on any desktop, and the Windows ISO it kept beside
+    itself (W11PRO-25H2.ISO and the like), which Win-Maint does not use. The folder C:\SVC
+    itself stays, with whatever else is in it.
 
     To give options, run it as a script block. Whatever the launcher does not know itself is
     passed on to Win-Maint:
@@ -295,11 +296,17 @@
         # Launch-FixW11.cmd and a "Maintenance" shortcut. It was not called the same
         # everywhere (PS-FixWindows.ps1 on a server), so it is known by the part of the name
         # that stays: PS-FixW*.ps1 and Launch-FixW*.cmd. With the new one in place it goes:
-        # the shortcuts to it on every desktop, the script and the batch file. The folder
-        # itself is left, with whatever else is in it, a Windows image too: on some machines
-        # other things are kept there, with shortcuts that point at them (the owner,
-        # 2026-12-20). Up to 2026.12.18.1 a Windows image in it was moved to Win-Maint's
-        # folder and the folder was then deleted with everything in it. What cannot be
+        # the shortcuts to it on every desktop, the script, the batch file and its Windows
+        # ISO. The old script kept that ISO beside itself, under a name of its own for each
+        # Windows (W11PRO-25H2.ISO, W10PRO-1809.ISO, W2022.ISO, W2019-1809.ISO, ...), so it
+        # is known by a W and a digit at its start. Win-Maint never looks in this folder: it
+        # works from an image that fits the machine and fetches that when a repair needs
+        # one, so the old ISO is of no use to it (the owner, 2026-12-20). An image under
+        # another name, an .esd or a .wim is not the old version's and stays. So does the
+        # folder itself, with whatever else is in it: on some machines other things are
+        # kept there, with shortcuts that point at them. Up to 2026.12.18.1 every Windows
+        # image in it was moved to Win-Maint's folder and the folder was then deleted with
+        # everything in it; 2026.12.20.1 left the image where it was. What cannot be
         # removed is said and does not stop this. The same for the batch file an earlier
         # Win-Maint kit was started with, and the desktop shortcuts to it: the shortcut
         # starts the script itself now.
@@ -336,8 +343,17 @@
                 $marks = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue |
                         Where-Object { $_.Name -like 'PS-FixW*.ps1' -or $_.Name -like 'Launch-FixW*.cmd' })
                 if ($removeOld -and $marks.Count -gt 0 -and $old.TrimEnd('\') -ine $folder.TrimEnd('\')) {
+                    $images = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'W[0-9]*.iso' })
                     foreach ($mark in $marks) { Remove-Item -LiteralPath $mark.FullName -Force }
                     & $say ('Removed the earlier version from {0}: {1}. The folder and what else is in it are left as they are.' -f $old, (@($marks | ForEach-Object { $_.Name }) -join ', '))
+                    foreach ($image in $images) {
+                        $size = '{0:N1} GB' -f ($image.Length / 1GB)
+                        try {
+                            Remove-Item -LiteralPath $image.FullName -Force
+                            & $say ('Removed its Windows image too: {0}, {1}. Win-Maint fetches the image that fits this machine when a repair needs one.' -f $image.Name, $size)
+                        }
+                        catch { & $say ('Its Windows image {0} ({1}) could not be removed: {2}' -f $image.Name, $size, $_.Exception.Message) Yellow }
+                    }
                 }
             }
             catch { & $say ('The earlier version was not removed completely: {0}' -f $_.Exception.Message) Yellow }

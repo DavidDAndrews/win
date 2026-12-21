@@ -1,5 +1,4 @@
-2026.12.20.1
-- The web launcher no longer deletes the folder C:\SVC of the version before Win-Maint. The folder stays, with whatever else is in it, a Windows image too.
-- Of that old version it removes only its own files: the old script, the batch file that started it and the Maintenance shortcuts to them.
-- The old script is known by each name it had: PS-FixW11.ps1, and PS-FixWindows.ps1 on a server.
+2026.12.20.2
+- With the version before Win-Maint, the web launcher now removes the Windows ISO that old script kept beside itself in C:\SVC (W11PRO-25H2.ISO and the like).
+- Win-Maint does not use that ISO: it fetches the image that fits the machine when a repair needs one. Any other image in the folder stays, like everything else.
 - The script itself is as in 2026.12.18.1: only the web launcher is changed.
