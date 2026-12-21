@@ -1,6 +1,5 @@
-2026.12.18.1
-- Cleanup deletes nothing that a link leads to: a temp folder, a cache or a recycle bin that is a link, or is made one during a run, leads a delete nowhere else.
-- A link on the way to a folder that would be cleaned is named in the log, and the folder is left as it is.
-- The folder of Windows Installer (C:\Config.Msi) is no longer removed: the installer needs it as it made it, and removes it itself.
-- The line after a clean-up says how many files went, and of how many when a program has some of them open.
-- A leftover folder that could not be removed is named in yellow. Before, the log said it was deleted.
+2026.12.20.1
+- The web launcher no longer deletes the folder C:\SVC of the version before Win-Maint. The folder stays, with whatever else is in it, a Windows image too.
+- Of that old version it removes only its own files: the old script, the batch file that started it and the Maintenance shortcuts to them.
+- The old script is known by each name it had: PS-FixW11.ps1, and PS-FixWindows.ps1 on a server.
+- The script itself is as in 2026.12.18.1: only the web launcher is changed.
