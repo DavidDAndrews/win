@@ -1,15 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.18.1",
+  "version": "2026.12.20.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "c25b02d1f7fede81d44b66293c67ecb2282a9e4385b4e694c28a3c59098b7a66" }
+    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "b13f81ddb316343b2607075289f92d47e2be78c4f884bdab6429d7e86300e7c1" }
   ],
   "notes": [
-    "Cleanup deletes nothing that a link leads to: a temp folder, a cache or a recycle bin that is a link, or is made one during a run, leads a delete nowhere else.",
-    "A link on the way to a folder that would be cleaned is named in the log, and the folder is left as it is.",
-    "The folder of Windows Installer (C:\\Config.Msi) is no longer removed: the installer needs it as it made it, and removes it itself.",
-    "The line after a clean-up says how many files went, and of how many when a program has some of them open.",
-    "A leftover folder that could not be removed is named in yellow. Before, the log said it was deleted."
+    "The web launcher no longer deletes the folder C:\\SVC of the version before Win-Maint. The folder stays, with whatever else is in it, a Windows image too.",
+    "Of that old version it removes only its own files: the old script, the batch file that started it and the Maintenance shortcuts to them.",
+    "The old script is known by each name it had: PS-FixW11.ps1, and PS-FixWindows.ps1 on a server.",
+    "The script itself is as in 2026.12.18.1: only the web launcher is changed."
   ],
-  "signature": "FiHZ0wuoEpw21gyM2EEaVBE95wZj1PPRHCgJdBUMhB2+P9HsZV0bKIFOVfjDT2J1mMedgyOju4GXwR3tqcp/sEZJCp9MxyESIEMcfXMUVUWdfkDWBAcvDAK78hmC3RmqyJadBBQJZEPEkhSPgWVjXJL/ehjv9JvhvO53+4+l5x8+fsjlPvtl0NZqODtajk46z37XrDH2jDWwmQ1SYtOT1DsIMOjGyv20z/He2tFsYG6qg7c4x3LsUWZ+sOMRS6sdso7OiOAx9K4bKQyFrCIPaSVsg2tvTmQ6rizZLz+O0M2V3qdBpmWYKTSj77EwyVpShZZb4u8kySVTyxWu9Cq4HyiwglH2dT5bdY0aE1fm2a5Xa0ViEKEdxUEo1msvNd4n44wlyq0MNdU6XFL3STYuJ/kINdnRdEy+NCOswoKR//iw/BcCDnl+GIJ42mmhl3JZbsODcC+A5U6SD8SnbzgrN8dhx9NYS5VDJhj+hfxHqPYZKu0NE3kXTmWIDZyBCcKB"
+  "signature": "f/AHYC133hlIy1R0Oy0jYiN1DWYFmAjBUqWdh7tTzduZf6kNPMPOHbnvPRPvOYTNwQM9b6479U/NhADtksgDzTz0nxSXbmHeWtiMlTEKJV9QCt/LG0AXABBCd+jFi+J6r55J75RB4aRHJkPZsuKjt7wruZQU6fbBeRQ7sWsdMAAIVQLyVo7DtkeQoE6XgIQx0joAiiVCbkQU1Gvfirx6v+zOHZkT/Me74dhu0qoR+LWXQ4SdUtsxn98PfWQBRJDCSYJWiVmSVN1uXPC1bGE61qEizo3VpkpLYM2WWx0vAZDUopG+zqJwweZXrjwnVjfHxNnf047ZcYB5ntEyVrhXXMoKdFgBtg+YVlzyjnY2to7TjZfHwo2cJCaXX9UidGFClnfgI5aSyArSp9ixXVPTdtf24Osr9RR4TPmI+rVaWv52zyURz5dvpyxOKDuTbrjR3Gz3hO5BZMiXOPilC5Y64N5JiEXD1BUsHeVKMgXy5wr37WzB0iTER3hpqdD2ntYJ"
 }
