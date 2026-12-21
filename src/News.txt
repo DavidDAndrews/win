@@ -1,4 +1,4 @@
-2026.12.20.2
-- With the version before Win-Maint, the web launcher now removes the Windows ISO that old script kept beside itself in C:\SVC (W11PRO-25H2.ISO and the like).
-- Win-Maint does not use that ISO: it fetches the image that fits the machine when a repair needs one. Any other image in the folder stays, like everything else.
+2026.12.21.1
+- The web launcher also removes the old version's Maintenance shortcut where it lies in C:\SVC itself, not only on the desktops.
+- With the old version it removes CopyDownToC.cmd too, the batch file that copied the old kit onto a machine.
 - The script itself is as in 2026.12.18.1: only the web launcher is changed.
