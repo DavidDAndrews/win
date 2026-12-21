@@ -1024,16 +1024,22 @@ if (Test-Path -LiteralPath $launcherPath) {
     # while it was being written it was PS-FixWindows.ps1, with a word or a date after it
     # in some copies, and one such copy was found on a server. The launcher knows the
     # script and the batch file that started it by the part of the name they share, and
-    # nothing else in the folder by it.
-    $patterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^(PS|Launch)-Fix.*\.(ps1|cmd)$' } | Select-Object -Unique)
+    # nothing else in the folder by it. One more file is the old version's own: the batch
+    # file that copied a kit from a share to C:\SVC and put the shortcut on the desktop,
+    # CopyDownToC.cmd, which copied itself there with the rest. Only the kit for Windows 10
+    # has it. It goes with the old version (the owner, 2026-12-21: "This should go too"),
+    # by its whole name.
+    $patterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^((PS|Launch)-Fix|CopyDown).*\.(ps1|cmd)$' } | Select-Object -Unique)
     $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixW10.ps1', 'PS-FixW2012R2.ps1', 'PS-FixW2016.ps1', 'PS-FixW2019.ps1', 'PS-FixW2022.ps1',
         'PS-FixWindows.ps1', 'PS-FixWindows-VersionCheckWorking.ps1', 'PS-FixWindows - Jan31-10pm.ps1', 'PS-FIXW2019.PS1',
-        'Launch-FixW11.cmd', 'Launch-FixWindows.cmd', 'Launch-FixW10.cmd', 'Launch-FixW2012R2.cmd', 'Launch-FixW2016.cmd', 'Launch-FixW2019.cmd', 'Launch-FixW2022.cmd'
-    $other = 'PS-FixPrinters.ps1', 'PS-Other.ps1', 'Launch-Backup.cmd', 'notes.txt', 'W11-24H2.iso'
+        'Launch-FixW11.cmd', 'Launch-FixWindows.cmd', 'Launch-FixW10.cmd', 'Launch-FixW2012R2.cmd', 'Launch-FixW2016.cmd', 'Launch-FixW2019.cmd', 'Launch-FixW2022.cmd',
+        'CopyDownToC.CMD', 'CopyDownToC.cmd'
+    $other = 'PS-FixPrinters.ps1', 'PS-Other.ps1', 'Launch-Backup.cmd', 'notes.txt', 'W11-24H2.iso',
+        'CopyDownToC.txt', 'CopyDownToC.cmd.bak', 'CopyDownToD.cmd', 'CopyDown.cmd', 'My-CopyDownToC.cmd', 'CopyUpToServer.cmd'
     $missed = @($known | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -eq 0 })
     $taken = @($other | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -gt 0 })
-    if ($missed.Count -gt 0 -or $taken.Count -gt 0) { $bad++; 'FAIL the launcher knows the old script and its batch file by every name they have had: not known [{0}], taken for them [{1}], patterns [{2}]' -f ($missed -join ', '), ($taken -join ', '), ($patterns -join ', ') }
-    else { 'ok   the launcher knows the old script and its batch file by every name they have had, and nothing else by it' }
+    if ($missed.Count -gt 0 -or $taken.Count -gt 0) { $bad++; 'FAIL the launcher knows the old script and its batch files by every name they have had: not known [{0}], taken for them [{1}], patterns [{2}]' -f ($missed -join ', '), ($taken -join ', '), ($patterns -join ', ') }
+    else { 'ok   the launcher knows the old script and its batch files by every name they have had, and nothing else by it' }
     $pointer = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -like '*\\SVC\\*' } | Select-Object -Unique)
     # The shortcut. Every old kit has a Maintenance.lnk, and what follows is what each of
     # them points at, read from the shortcut files themselves: the batch file of its

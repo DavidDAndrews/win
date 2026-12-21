@@ -26,10 +26,10 @@
     replaced, one that is newer is kept. The version before Win-Maint (a script in C:\SVC
     with a name for each Windows, PS-FixW11.ps1, PS-FixW10.ps1, PS-FixW2022.ps1 and so on,
     with its "Maintenance" shortcut) is removed where it is found, once the new one is in
-    place: the script, the batch file that started it, the shortcuts to them on any desktop
-    and in that folder, and the Windows ISO it kept beside itself (W11PRO-25H2.ISO and the
-    like), which Win-Maint does not use. The folder C:\SVC itself stays, with whatever else
-    is in it.
+    place: the script, the batch file that started it and the one that copied it to the
+    machine, the shortcuts to them on any desktop and in that folder, and the Windows ISO it
+    kept beside itself (W11PRO-25H2.ISO and the like), which Win-Maint does not use. The
+    folder C:\SVC itself stays, with whatever else is in it.
 
     To give options, run it as a script block. Whatever the launcher does not know itself is
     passed on to Win-Maint:
@@ -297,23 +297,25 @@
         # "Maintenance" shortcut. It had a name for each Windows: PS-FixW11.ps1 with
         # Launch-FixW11.cmd, and the same way PS-FixW10, PS-FixW2012R2, PS-FixW2016,
         # PS-FixW2019 and PS-FixW2022 (and PS-FixWindows.ps1 while it was being written). So it
-        # is known by the part of the name that stays: PS-FixW*.ps1 and Launch-FixW*.cmd. With
-        # the new one in place it goes: the shortcuts to it, the script, the batch file and its
-        # Windows ISO. The shortcuts are looked for on every desktop and in the folder itself:
-        # the old kit has its Maintenance.lnk beside the script, and where a kit was copied to
-        # a machine by hand the shortcut is still there, pointing at a batch file that is gone.
-        # The old script kept that ISO beside itself, under a name of its own for each Windows
-        # (W11PRO-25H2.ISO, W10PRO-1809.ISO, W2022.ISO, W2019-1809.ISO, ...), so it is known by
-        # a W and a digit at its start. Win-Maint never looks in this folder: it works from an
-        # image that fits the machine and fetches that when a repair needs one, so the old ISO
-        # is of no use to it (the owner, 2026-12-20). An image under another name, an .esd or a
-        # .wim is not the old version's and stays. So does the folder itself, with whatever
-        # else is in it: on some machines other things are kept there, with shortcuts that
-        # point at them. Up to 2026.12.18.1 every Windows image in it was moved to Win-Maint's
-        # folder and the folder was then deleted with everything in it; 2026.12.20.1 left the
-        # image where it was. What cannot be removed is said and does not stop this. The same
-        # for the batch file an earlier Win-Maint kit was started with, and the desktop
-        # shortcuts to it: the shortcut starts the script itself now.
+        # is known by the part of the name that stays: PS-FixW*.ps1 and Launch-FixW*.cmd. One
+        # kit has a second batch file, CopyDownToC.cmd, which copied the kit from a share to
+        # C:\SVC, itself included; it is the old version's too and goes with it (the owner,
+        # 2026-12-21). With the new one in place it goes: the shortcuts to it, the script, the
+        # batch file and its Windows ISO. The shortcuts are looked for on every desktop and in
+        # the folder itself: the old kit has its Maintenance.lnk beside the script, and where a
+        # kit was copied to a machine by hand the shortcut is still there, pointing at a batch
+        # file that is gone. The old script kept that ISO beside itself, under a name of its
+        # own for each Windows (W11PRO-25H2.ISO, W10PRO-1809.ISO, W2022.ISO, W2019-1809.ISO,
+        # ...), so it is known by a W and a digit at its start. Win-Maint never looks in this
+        # folder: it works from an image that fits the machine and fetches that when a repair
+        # needs one, so the old ISO is of no use to it (the owner, 2026-12-20). An image under
+        # another name, an .esd or a .wim is not the old version's and stays. So does the
+        # folder itself, with whatever else is in it: on some machines other things are kept
+        # there, with shortcuts that point at them. Up to 2026.12.18.1 every Windows image in
+        # it was moved to Win-Maint's folder and the folder was then deleted with everything in
+        # it; 2026.12.20.1 left the image where it was. What cannot be removed is said and does
+        # not stop this. The same for the batch file an earlier Win-Maint kit was started with,
+        # and the desktop shortcuts to it: the shortcut starts the script itself now.
         if ($true) {
             try {
                 $old = Join-Path $env:SystemDrive 'SVC'
@@ -347,7 +349,7 @@
                     }
                 }
                 $marks = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue |
-                        Where-Object { $_.Name -like 'PS-FixW*.ps1' -or $_.Name -like 'Launch-FixW*.cmd' })
+                        Where-Object { $_.Name -like 'PS-FixW*.ps1' -or $_.Name -like 'Launch-FixW*.cmd' -or $_.Name -like 'CopyDownToC.cmd' })
                 if ($removeOld -and $marks.Count -gt 0 -and $old.TrimEnd('\') -ine $folder.TrimEnd('\')) {
                     $images = @(Get-ChildItem -LiteralPath $old -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'W[0-9]*.iso' })
                     foreach ($mark in $marks) { Remove-Item -LiteralPath $mark.FullName -Force }
