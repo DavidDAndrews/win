@@ -1,13 +1,13 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.20.2",
+  "version": "2026.12.21.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "b474f44240962e3dd4b4b91939f8516828c4d31937628b3265ae9a92907a6666" }
+    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "7f3441a84dbd86b08962abe00c1cb034e4ca2e4ce655f6af012f43ff29d2e787" }
   ],
   "notes": [
-    "With the version before Win-Maint, the web launcher now removes the Windows ISO that old script kept beside itself in C:\\SVC (W11PRO-25H2.ISO and the like).",
-    "Win-Maint does not use that ISO: it fetches the image that fits the machine when a repair needs one. Any other image in the folder stays, like everything else.",
+    "The web launcher also removes the old version's Maintenance shortcut where it lies in C:\\SVC itself, not only on the desktops.",
+    "With the old version it removes CopyDownToC.cmd too, the batch file that copied the old kit onto a machine.",
     "The script itself is as in 2026.12.18.1: only the web launcher is changed."
   ],
-  "signature": "JlZs77o28tiYH8zfdMRMO/wZFbOUqREsbkl3bzbN3ExzN6uVrRY5cAVfUaHEPb2XSOyAEffCNbpW5Zu+zaOyfjaG+6jjParC4Mg6PGDNcvEJPIw3FKXsqzCbUZxHJ6j0wrSore0/Elw6LON7kbv7o0qI1sZp/NHMgO8oL0cb3CjaPvGdJ1wcfQjqzT3ICDLMJSmzbLksw856WfXCjpbUpnbqppPVVeH6WYYKrkA53Z244LrsA3YnsktBHAbJrq6mDABG97xMSZv6yXOPQAIH5NgXcGhCFDzF5sktwKfHwpcczcmNR6kqtM4QxqKXctH9U0oV4NYCiNy4uzMmnL8wWa957814oWJSz/WMfYTPk5XCV60iMUmjfDIV3syR3iiDFJgBAz1iBADloMGUCGjm9OrW+Aold2sPRtkwvNrI49YKp2ilSCHJx70mvZzwow5ERtpRyRPY1eulm/1cpSgdD9SzmxKgj+SQe6nFhtXcMZNsj+SSvWw09lukO1Xilos9"
+  "signature": "T4aMG6DTd/PFiBYT2Yhksro01wig6la2aS6exRHoqW4xtxeAh3gzGDloe1Oh0fTV0D1aSvoykEi6IeS/jqGi6GVXED875csQHSARNUSaOY4c7dEPN0SO26hd7JTPmn9HPTnDXMRGpLF+nWaVFX5GnkCVVe1hj4Zt/5Rl8DZHA2+wWJFrQqCqw+r/IKNwxCoLuEp50M/ILeJLnk2ZJpBJ7+HVMhqEpk3YGZi7GJSZEOg9L4wbjKIT/oP8/KeS7HtiFrhNVm688p/GN6k8YD9iLD9ffAbgnGEz6ocxFI+8S/6EqHmzxZWaQaEnwRoEoTeKrmgorNvEGkRqTZIJKyVmkj0DH0kuHuRxMbkXTyKkRzmGHf+WGiqIhIFZBbgCzi6O6h2PTq/R6/fs2Nxi6YOG6om0bIskn9gaHDP6jBoaa5fq2v2JN+By10YUy5jJbHi1X6QiuuQFxWJ1/ymQU8YG6eBG1leJlogLUkAraUfgbczP/i/V+XdmbqC9Vj4tJ3M1"
 }
