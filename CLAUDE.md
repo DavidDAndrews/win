@@ -259,6 +259,7 @@ ISO names are in `Get-IsoNamePattern` (and in the README). New uploads must foll
 - Windows opens nothing whose path is longer than 32,767 characters, from the handle of the folder it is in either. A folder deeper than that can be made, by moving folders into each other, and is then deleted only by moving its parts up again.
 - The console window is hidden while the window is up. Under Windows Terminal the console is a pseudo window, so its root owner is minimised instead (`Set-ConsoleWindowVisible`).
 
+<!-- claude-reflect: learned rules (saved from the band; edit freely) -->
 ## Learned rules
 - Make the project support all Windows versions, including Server, Workstation, and variants; detect the platform at script initialization.
 - The script before Win-Maint has another file name for each Windows (`PS-FixW11.ps1`, `PS-FixW10.ps1`, `PS-FixW2012R2.ps1`, `PS-FixW2016.ps1`, `PS-FixW2019.ps1`, `PS-FixW2022.ps1`, and `PS-FixWindows.ps1` while it was written; the batch files `Launch-FixW*.cmd` the same way): never look for it by one fixed name, and try a change to what the launcher removes against every one of them.
