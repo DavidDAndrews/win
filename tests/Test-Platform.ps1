@@ -1005,8 +1005,8 @@ if (Test-Path -LiteralPath $launcherPath) {
     # name, an .esd or a .wim is not the old version's, and stays like everything else in
     # the folder.
     $isoPatterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -like '*.iso' } | Select-Object -Unique)
-    $oldImages = 'W11PRO-25H2.ISO', 'W11PRO-24H2.ISO', 'W11PRO-21H2.ISO', 'W11Pro-25H2.iso', 'W10PRO-1809.ISO', 'W2022.ISO', 'W2022SC.ISO', 'W2022DE.ISO', 'W2019-1809.ISO', 'W2016-1607.ISO'
-    $otherImages = 'Win11_25H2_English_x64.iso', 'Windows.iso', 'SQLServer2022-x64-ENU.iso', 'Office.iso', 'WSUS.iso', 'W11PRO-25H2.esd', 'W11PRO-25H2.iso.txt', 'install.wim', 'PS-FixW11.ps1'
+    $oldImages = 'W11PRO-25H2.ISO', 'W11PRO-24H2.ISO', 'W11PRO-21H2.ISO', 'W11Pro-25H2.iso', 'W11Pro-25H2-Arm64.iso', 'W11-26H2.iso', 'W10PRO-1809.ISO', 'W2022.ISO', 'W2022SC.ISO', 'W2022DE.ISO', 'W2019-1809.ISO', 'W2016-1607.ISO'
+    $otherImages = 'Win11_25H2_English_x64.iso', 'Windows.iso', 'SQLServer2022-x64-ENU.iso', 'Office.iso', 'WSUS.iso', 'VeeamRecoveryMedia_OFFICE-PC.iso', 'W11PRO-25H2.esd', 'W11PRO-25H2.iso.txt', 'install.wim', 'PS-FixW11.ps1'
     $missedImages = @($oldImages | Where-Object { $name = $_; @($isoPatterns | Where-Object { $name -like $_ }).Count -eq 0 })
     $takenImages = @($otherImages | Where-Object { $name = $_; @($isoPatterns | Where-Object { $name -like $_ }).Count -gt 0 })
     $otherKinds = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '\.(esd|wim)$' } | Select-Object -Unique)
@@ -1015,16 +1015,19 @@ if (Test-Path -LiteralPath $launcherPath) {
     $moves = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | Where-Object { $_.GetCommandName() -eq 'Move-Item' })
     if ($moves.Count -ne 1) { $bad++; 'FAIL the launcher moves something besides a downloaded file into its place: {0} Move-Item commands' -f $moves.Count }
     else { 'ok   the launcher moves nothing out of the old version''s folder: the ISO is deleted' }
-    # The old script was not called the same everywhere: PS-FixW11.ps1 on Windows 11, and
-    # PS-FixWindows.ps1 was found on a server (the owner, 2026-12-20: "the FixW11 might have
-    # a different name for other versions of the Script like for servers"). The owner's own
-    # copies of the old version have one name for each Windows: PS-FixW10.ps1,
-    # PS-FixW2012R2.ps1, PS-FixW2016.ps1, PS-FixW2019.ps1 and PS-FixW2022.ps1, each with a
-    # batch file named the same way (Launch-FixW2019.cmd). The launcher
-    # knows the script and the batch file that started it by the part of the name they
-    # share, and nothing else in the folder by it.
+    # The old script was not called the same everywhere (the owner, 2026-12-20: "the FixW11
+    # might have a different name for other versions of the Script like for servers"). The
+    # owner's own copies of the old version, one kit for each Windows, were all looked at
+    # on 2026-12-21: the script has a name for each Windows, PS-FixW11.ps1, PS-FixW10.ps1
+    # and, for the servers, PS-FixW2012R2.ps1, PS-FixW2016.ps1, PS-FixW2019.ps1 and
+    # PS-FixW2022.ps1, each with a batch file named the same way (Launch-FixW2019.cmd);
+    # while it was being written it was PS-FixWindows.ps1, with a word or a date after it
+    # in some copies, and one such copy was found on a server. The launcher knows the
+    # script and the batch file that started it by the part of the name they share, and
+    # nothing else in the folder by it.
     $patterns = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -match '^(PS|Launch)-Fix.*\.(ps1|cmd)$' } | Select-Object -Unique)
-    $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixWindows.ps1', 'PS-FixW10.ps1', 'PS-FixW2012R2.ps1', 'PS-FixW2016.ps1', 'PS-FixW2019.ps1', 'PS-FixW2022.ps1',
+    $known = 'PS-FixW11.ps1', 'PS-FixW11-2023.ps1', 'PS-FixW10.ps1', 'PS-FixW2012R2.ps1', 'PS-FixW2016.ps1', 'PS-FixW2019.ps1', 'PS-FixW2022.ps1',
+        'PS-FixWindows.ps1', 'PS-FixWindows-VersionCheckWorking.ps1', 'PS-FixWindows - Jan31-10pm.ps1', 'PS-FIXW2019.PS1',
         'Launch-FixW11.cmd', 'Launch-FixWindows.cmd', 'Launch-FixW10.cmd', 'Launch-FixW2012R2.cmd', 'Launch-FixW2016.cmd', 'Launch-FixW2019.cmd', 'Launch-FixW2022.cmd'
     $other = 'PS-FixPrinters.ps1', 'PS-Other.ps1', 'Launch-Backup.cmd', 'notes.txt', 'W11-24H2.iso'
     $missed = @($known | Where-Object { $name = $_; @($patterns | Where-Object { $name -like $_ }).Count -eq 0 })
@@ -1032,10 +1035,27 @@ if (Test-Path -LiteralPath $launcherPath) {
     if ($missed.Count -gt 0 -or $taken.Count -gt 0) { $bad++; 'FAIL the launcher knows the old script and its batch file by every name they have had: not known [{0}], taken for them [{1}], patterns [{2}]' -f ($missed -join ', '), ($taken -join ', '), ($patterns -join ', ') }
     else { 'ok   the launcher knows the old script and its batch file by every name they have had, and nothing else by it' }
     $pointer = @($texts | ForEach-Object { [string]$_.Value } | Where-Object { $_ -like '*\\SVC\\*' } | Select-Object -Unique)
-    $hits = @('C:\SVC\Launch-FixW11.cmd ', 'C:\SVC\Launch-FixWindows.cmd ', 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -File C:\SVC\PS-FixWindows.ps1' | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
-    $strays = @('C:\SVC\Tools\tool.cmd ', 'C:\SVC\PS-FixPrinters.ps1 ', 'C:\Win-Maint\Win-Maint.ps1 ' | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
-    if ($pointer.Count -ne 1 -or $hits.Count -ne 3 -or $strays.Count -ne 0) { $bad++; 'FAIL the launcher knows a shortcut to the old version by what it points at: {0} of 3 known, {1} others taken for one, pattern [{2}]' -f $hits.Count, $strays.Count, ($pointer -join ' | ') }
+    # The shortcut. Every old kit has a Maintenance.lnk, and what follows is what each of
+    # them points at, read from the shortcut files themselves: the batch file of its
+    # Windows, in C:\SVC. After them, other ways a shortcut can start the old version. The
+    # old kits' second shortcut (Disk Cleanup with /sageset) is not one to the old version.
+    $targets = @('C:\SVC\Launch-FixW10.cmd ', 'C:\SVC\Launch-FixW11.cmd ', 'C:\SVC\Launch-FixW2012R2.cmd ', 'C:\SVC\Launch-FixW2016.cmd ', 'C:\SVC\Launch-FixW2019.cmd ', 'C:\SVC\Launch-FixW2022.cmd ',
+        'C:\SVC\Launch-FixWindows.cmd ', 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -File C:\SVC\PS-FixWindows.ps1', 'C:\WINDOWS\system32\cmd.exe /c c:\svc\launch-fixw2019.cmd')
+    $hits = @($targets | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
+    $strays = @('C:\SVC\Tools\tool.cmd ', 'C:\SVC\PS-FixPrinters.ps1 ', 'C:\Win-Maint\Win-Maint.ps1 ', 'C:\Windows\system32\cleanmgr.exe /sageset:100' | Where-Object { $target = $_; @($pointer | Where-Object { $target -match $_ }).Count -gt 0 })
+    if ($pointer.Count -ne 1 -or $hits.Count -ne $targets.Count -or $strays.Count -ne 0) { $bad++; 'FAIL the launcher knows a shortcut to the old version by what it points at: {0} of {1} known, {2} others taken for one, pattern [{3}]' -f $hits.Count, $targets.Count, $strays.Count, ($pointer -join ' | ') }
     else { 'ok   the launcher knows a shortcut to the old version by what it points at, and no other shortcut' }
+    # Where that shortcut is. The old kit keeps its Maintenance.lnk in the folder of the
+    # script. The batch file that copied a kit to a machine moved the shortcut on to the
+    # desktop of the person who ran it; only one kit has that batch file, and a kit copied
+    # by hand leaves the shortcut in C:\SVC, beside the script. With the batch file gone it
+    # points at nothing. So the launcher looks for a shortcut to the old version in the old
+    # version's own folder as well as on the desktops: that folder is added to the places it
+    # looks in.
+    $inFolder = @($launcher.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] }, $true) | Where-Object {
+            [string]$_.Operator -eq 'PlusEquals' -and $_.Right.Extent.Text -eq '$old' })
+    if ($inFolder.Count -ne 1) { $bad++; 'FAIL the launcher looks for a shortcut to the old version on the desktops only, and not in the old version''s own folder, where the old kit keeps one' }
+    else { 'ok   the launcher looks for a shortcut to the old version in its own folder too, where the old kit keeps one' }
 }
 else { 'note the launcher is not beside this script ({0}): not looked at' -f $launcherPath }
 

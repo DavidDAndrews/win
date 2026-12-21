@@ -36,10 +36,11 @@ can do anything as administrator (see "Who can change the folder" below).
 
 Run the line again to **upgrade**: a Win-Maint that is older than the published one is replaced,
 a newer one is kept, and nothing is replaced unless the whole download arrived and matched. The
-version before Win-Maint (`PS-FixW11.ps1`, or `PS-FixWindows.ps1` on a server, in `C:\SVC`, with
-its **Maintenance** shortcut) is removed where it is found, once the new one is in place, and
-with it the Windows ISO it kept there (`W11PRO-25H2.ISO` and the like), which Win-Maint does not
-use. The folder `C:\SVC` itself stays, with whatever else is in it.
+version before Win-Maint (a script in `C:\SVC` named for its Windows, `PS-FixW11.ps1`,
+`PS-FixW10.ps1`, `PS-FixW2022.ps1` and so on, with its **Maintenance** shortcut) is removed where
+it is found, once the new one is in place, and with it the Windows ISO it kept there
+(`W11PRO-25H2.ISO` and the like), which Win-Maint does not use. The folder `C:\SVC` itself stays,
+with whatever else is in it.
 
 A line that ends in `| iex` cannot take options (PowerShell gives a text that is run that way no
 arguments). To give some, run the same text as a script block:
