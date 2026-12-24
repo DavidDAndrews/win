@@ -1,3 +1,5 @@
-2026.12.23.1
-- Windows Update: an update that Windows is still finishing no longer reads "100%" again and again. It says "finishing", with the time so far.
-- Windows gives no percentage for that last part, so the bar shows that it is busy instead of standing full.
+2026.12.23.2
+- Windows Update: the sizes shown are what was really downloaded. Before, a cumulative update was listed with the most it could be, tens of GB.
+- Windows only knows the real size once a download runs, so the sizes come in a second list, after the downloads and before the installation.
+- The update download cache is emptied after the updates, not before. An update Windows had already downloaded failed with 0x80246010 and set off a repair.
+- The cache also stays while a downloaded update is not installed yet, or while an installed one waits for a restart.

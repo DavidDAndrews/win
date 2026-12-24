@@ -57,7 +57,9 @@
       3. Cleanup. Archives and clears event logs, deletes temp files, caches, dumps, old logs,
          the Windows Update download cache, the recycle bins of every account and user
          profiles unused for -ProfileAge days. VSS shadow copies (restore points, previous
-         versions of files) are kept unless -DeleteShadowCopies asks for them to go.
+         versions of files) are kept unless -DeleteShadowCopies asks for them to go. The
+         update download cache goes last, after the updates of step 4, and stays while an
+         update is downloaded and not installed, or waits for a restart.
       4. Windows Update, through Windows' own update interface, with the progress of each
          update shown as it is downloaded and installed. Windows Update itself is repaired
          first (Microsoft's reset procedure: services, BITS queue, SoftwareDistribution and
@@ -450,7 +452,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.23.1'
+$ScriptVersion = '2026.12.23.2'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -476,7 +478,16 @@ $StepDefinitions = @(
     }
     @{ Key = 'Update'; Name = 'Windows Update'; Skip = 'SkipWindowsUpdate'
         About = 'Installs the updates Windows offers'
-        Action = { Invoke-WindowsUpdate }
+        # The download cache is part of the clean-up, but it goes after the updates, whether or
+        # not they went well: emptied before them, an update that Windows had downloaded by
+        # itself failed with 0x80246010 (up to 2026.12.23.1)
+        Action = {
+            $failure = $null
+            try { Invoke-WindowsUpdate }
+            catch { $failure = $_ }
+            if (-not $SkipCleanup) { Clear-UpdateDownloadCache -AfterUpdates }
+            if ($failure) { throw $failure }
+        }
     }
     @{ Key = 'CleanMgr'; Name = 'Disk Cleanup'; Skip = 'SkipCleanMgr'
         About = 'cleanmgr with a fixed set of handlers'
@@ -3759,9 +3770,50 @@ function Invoke-EventLogArchive {
     if ($kept.Count -gt 8) { Write-Info ('  and {0} more' -f ($kept.Count - 8)) }
 }
 
+function Get-UpdateCacheKeepReason {
+    # Why the download cache of Windows Update is left as it is, or '' when it can go. An
+    # update that is downloaded and not installed (-Waiting: how many) needs its files:
+    # Windows goes on calling it downloaded when they are gone, and installing it fails. What
+    # a restart has yet to finish (-Restart) is left alone too, and so is everything when
+    # Windows Update does not say (-Known). Pure, for the tests.
+    param([bool]$Known, [int]$Waiting = 0, [bool]$Restart = $false)
+    if (-not $Known) { return 'Windows Update does not say whether an update still needs it' }
+    if ($Waiting -eq 1) { return '1 update is downloaded and waits to be installed' }
+    if ($Waiting -gt 1) { return ('{0} updates are downloaded and wait to be installed' -f $Waiting) }
+    if ($Restart) { return 'Windows needs a restart first; a later run empties it' }
+    return ''
+}
+
+function Get-UpdateCacheState {
+    # What Get-UpdateCacheKeepReason needs to know, from Windows Update's own interface. The
+    # search is an offline one: it reads the list this machine keeps and asks no server.
+    $state = @{ Known = $false; Waiting = 0; Restart = $false }
+    try {
+        $searcher = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+        $searcher.Online = $false
+        $found = $searcher.Search('IsInstalled=0 and IsHidden=0')
+        foreach ($update in $found.Updates) { if ($update.IsDownloaded) { $state.Waiting++ } }
+        # Not asked of the update interface: Windows refuses that answer to a remote session
+        $state.Restart = Test-PendingReboot
+        $state.Known = [int]$found.ResultCode -in 2, 3
+    }
+    catch { Write-Verbose ('Windows Update did not say what is downloaded: {0}' -f $_.Exception.Message) }
+    return $state
+}
+
 function Clear-UpdateDownloadCache {
+    # Empties the download cache of Windows Update, unless something still needs it. Runs
+    # after the updates (-AfterUpdates), or in the Cleanup step when the run looks for none.
+    param([switch]$AfterUpdates)
     $download = Join-Path $env:windir 'SoftwareDistribution\Download'
     if (-not (Test-Path -LiteralPath $download)) { return }
+    Write-Section 'Windows Update download cache'
+    # A preview installs nothing: what waits then would be installed by a real run
+    if (-not ($AfterUpdates -and $WhatIfPreference)) {
+        $state = Get-UpdateCacheState
+        $reason = Get-UpdateCacheKeepReason -Known $state.Known -Waiting $state.Waiting -Restart $state.Restart
+        if ($reason) { Write-Info ('The update download cache stays: {0}.' -f $reason); return }
+    }
     if (-not (Confirm-Action $download 'Stop Windows Update and BITS, delete the update download cache')) { return }
     $services = @('wuauserv', 'bits')
     try {
@@ -4042,8 +4094,9 @@ function Invoke-Cleanup {
         Invoke-EventLogArchive
     }
 
-    Write-Section 'Windows Update download cache'
-    Clear-UpdateDownloadCache
+    # The Windows Update step may still need what is in the cache, so it is emptied after it
+    if ($SkipWindowsUpdate) { Clear-UpdateDownloadCache }
+    else { Write-Info 'The Windows Update download cache is emptied after the updates, which may need it.' DarkGray }
     # What a Windows Update repair set aside, once it is old enough not to be wanted back
     foreach ($backup in @((Join-Path $env:windir ('SoftwareDistribution' + $UpdateBackupSuffix)), (Join-Path $env:windir ('System32\catroot2' + $UpdateBackupSuffix)))) {
         $kept = Get-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
@@ -4408,19 +4461,34 @@ function Get-UpdateSearchError {
     return '0x80004005'
 }
 
+function Get-UpdateSizeText {
+    # The size of an update: what its download really was (-Fetched). Windows names that only
+    # once the download runs. Before it, there is only the most an update can be
+    # (MaxDownloadSize), which is never shown, because it misleads: 21.83 GB for a cumulative
+    # update of which 904.9 MB were fetched, and twice the real size for one of .NET. -Here:
+    # it was on the machine before the run, and nobody says how much that was. Pure.
+    param([double]$Fetched, [bool]$Here)
+    if ($Fetched -gt 0) { return (Format-Size $Fetched) }
+    if ($Here) { return 'already downloaded' }
+    return 'not given'
+}
+
 function ConvertTo-UpdateRow {
-    # One update of Windows Update's own interface the way the list shows it: KB, Size, Title.
-    # Update is the update itself, which is what gets downloaded and installed.
+    # One update of Windows Update's own interface the way the lists show it: KB, Title and,
+    # after the download, Size (Get-UpdateSizeText). Update is the update itself, which is
+    # what gets downloaded and installed; Fetched the bytes of its download, once Windows
+    # Update has named them (Wait-UpdateJob); Here: it was on the machine when it was found.
     param($Update)
     $numbers = @(foreach ($number in $Update.KBArticleIDs) { 'KB' + [string]$number })
-    $bytes = 0.0
-    try { $bytes = [double]$Update.MaxDownloadSize } catch { $bytes = 0.0 }
-    [pscustomobject]@{
-        KB     = ($numbers -join ', ')
-        Size   = $(if ($bytes -gt 0) { Format-Size $bytes } else { '' })
-        Title  = [string]$Update.Title
-        Update = $Update
+    $row = [pscustomobject]@{
+        KB      = ($numbers -join ', ')
+        Title   = [string]$Update.Title
+        Update  = $Update
+        Fetched = 0.0
+        Here    = [bool]$Update.IsDownloaded
     }
+    Add-Member -InputObject $row -MemberType ScriptProperty -Name Size -Value { Get-UpdateSizeText -Fetched $this.Fetched -Here $this.Here }
+    return $row
 }
 
 function Invoke-UpdateSearch {
@@ -4612,7 +4680,8 @@ function Wait-UpdateJob {
     # begins and one every $UpdateBeatSeconds while it lasts. When nothing has changed for
     # $UpdateQuietSeconds the texts say for how long, and whether the update programs are at
     # work (Get-UpdateActivity). It never ends an update itself: a large one can stand at one
-    # percentage for a long time. -Row: the updates in the order they were handed over.
+    # percentage for a long time. -Row: the updates in the order they were handed over; a
+    # download writes into Fetched how many bytes each really is.
     param($Job, [ValidateSet('Download', 'Install')][string]$Kind, [object[]]$Row)
     $liveConsole = Test-LiveConsole
     $verb = if ($Kind -eq 'Download') { 'Downloading' } else { 'Installing' }
@@ -4637,6 +4706,7 @@ function Wait-UpdateJob {
                 if ($Kind -eq 'Download') {
                     $done = [double]$progress.CurrentUpdateBytesDownloaded
                     $total = [double]$progress.CurrentUpdateBytesToDownload
+                    if ($total -gt 0) { $Row[$at].Fetched = $total }
                 }
                 if ($at -gt $index) {
                     # The update before is through; this one begins. Every update gets its
@@ -4673,11 +4743,21 @@ function Wait-UpdateJob {
                 }
                 if ($liveConsole) { Write-ProgressLine -Percent $view.Percent -Status $view.Status }
             }
-            Start-Sleep -Milliseconds 500
+            # A small download is soon through, and its size is only to be seen while it runs
+            Start-Sleep -Milliseconds $(if ($Kind -eq 'Download') { 200 } else { 500 })
         }
     }
     finally {
         if ($liveConsole) { Write-ProgressLine -Clear }
+    }
+    if ($Kind -eq 'Download') {
+        # One more look, for the size of an update that was through after the last one
+        try {
+            $progress = $Job.GetProgress()
+            $total = [double]$progress.CurrentUpdateBytesToDownload
+            if ($total -gt 0) { $Row[[Math]::Max(0, [Math]::Min($Row.Count - 1, [int]$progress.CurrentUpdateIndex))].Fetched = $total }
+        }
+        catch { Write-Verbose ('The size of the last download was not given: {0}' -f $_.Exception.Message) }
     }
     # Those that went through after the last look
     for ($passed = $index + 1; $passed -lt $Row.Count; $passed++) {
@@ -4742,6 +4822,9 @@ function Invoke-UpdateInstall {
         # 2. Install what is on the machine
         $ready = @($rows.ToArray() | Where-Object { $_.Update.IsDownloaded })
         if ($ready.Count -gt 0) {
+            # Now that the downloads are through, their real sizes are known
+            Write-Info 'Ready to install, with the size of each download:'
+            $ready | Format-Table -AutoSize KB, Size, Title | Out-Host
             try {
                 $list = New-Object -ComObject Microsoft.Update.UpdateColl
                 foreach ($one in $ready) { [void]$list.Add($one.Update) }
@@ -4835,7 +4918,7 @@ function Invoke-WindowsUpdate {
         $notes += 'no updates'
     }
     else {
-        $updates | Format-Table -AutoSize KB, Size, Title | Out-Host
+        $updates | Format-Table -AutoSize KB, Title | Out-Host
         if (Confirm-Action ('{0} update(s)' -f $updates.Count) 'Install') {
             $result = Invoke-UpdateInstall -Session $search.Session -Row $updates
             $installed = $result.Installed
@@ -4848,7 +4931,7 @@ function Invoke-WindowsUpdate {
                     $search = Invoke-UpdateSearch
                     if ($search.Failed) { throw (Format-UpdateFailure -What 'Looking for updates after the repair' -Code $search.Code -Message $search.Message) }
                     if ($search.Updates) {
-                        $search.Updates | Format-Table -AutoSize KB, Size, Title | Out-Host
+                        $search.Updates | Format-Table -AutoSize KB, Title | Out-Host
                         $result = Invoke-UpdateInstall -Session $search.Session -Row @($search.Updates)
                         $installed += $result.Installed
                         $restart = $restart -or [bool]$result.Restart

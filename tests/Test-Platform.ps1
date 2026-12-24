@@ -14,7 +14,7 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Get-UpdateSizeText', 'ConvertTo-UpdateRow', 'Get-UpdateCacheKeepReason', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids', '$CleanMgrHandlers') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
@@ -767,6 +767,15 @@ Test-Update 'an installation shows no bytes' 'Windows Update: installing update 
 Test-Update 'a share above 100 or below 0' '100|0' ((Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'x' -Percent 140).Percent, (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent -5).Percent -join '|')
 Test-Update 'a download whose size is not known yet' 'x - 0%' (Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'x' -Percent 0 -Done 0 -Total 0).Status
 Test-Update 'a very long title is cut' '90' ([string](((Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title ('T' * 200) -Percent 1).Status -replace ' - 1%$', '').Length))
+# The size of an update is what its download really was (the owner, 2026-12-23: "Can you just
+# show actual sizes for all?"). Windows names it only once the download runs; before that it
+# names the most it can be (MaxDownloadSize), which is never shown: 21.83 GB for a cumulative
+# update of which 904.9 MB were fetched, 247.7 MB for a .NET one of 123.8 MB.
+Test-Update 'size: what the download really was' '904.9 MB' (Get-UpdateSizeText -Fetched (904.9MB))
+Test-Update 'size: here before the run, so nobody says' 'already downloaded' (Get-UpdateSizeText -Here $true)
+Test-Update 'size: through before it could be looked at' 'not given' (Get-UpdateSizeText)
+$row = ConvertTo-UpdateRow ([pscustomobject]@{ KBArticleIDs = @('5143584'); Title = 'Cumulative'; MaxDownloadSize = 25.97GB; IsDownloaded = $false })
+Test-Update 'size: a row of the list, before and after its download' 'KB5143584|Cumulative|not given|904.9 MB' ('{0}|{1}|{2}|{3}' -f $row.KB, $row.Title, $row.Size, $(& { $row.Fetched = 904.9MB; $row.Size }))
 Test-Update 'work between two looks' 'True|False' ((Test-UpdateBusy -Before 10 -After 10.6), (Test-UpdateBusy -Before 10 -After 10.2) -join '|')
 
 # Which programs count as working on an update: those named, the hosts of the update
@@ -812,14 +821,15 @@ function New-TestJob {
     }
     return $job
 }
-$rows = @([pscustomobject]@{ Title = 'First update' }, [pscustomobject]@{ Title = 'Second update' })
+$rows = @([pscustomobject]@{ Title = 'First update'; Fetched = 0.0 }, [pscustomobject]@{ Title = 'Second update'; Fetched = 0.0 })
 Wait-UpdateJob -Job (New-TestJob) -Kind Download -Row $rows
+Test-Update 'the loop: each update keeps the size its download really had' '100.0 MB|200.0 MB' ((Format-Size $rows[0].Fetched), (Format-Size $rows[1].Fetched) -join '|')
 Test-Update 'the loop: a line when each update begins' 'Downloading 1 of 2: First update;Downloading 2 of 2: Second update' ($script:said -join ';')
 Test-Update 'the loop: the bar follows the update it is at' 'Windows Update: downloading update 1 of 2|First update - 0% (0 KB of 100.0 MB)|0;Windows Update: downloading update 1 of 2|First update - 50% (50.0 MB of 100.0 MB)|50;Windows Update: downloading update 2 of 2|Second update - 10% (20.0 MB of 200.0 MB)|10;Windows Update: downloading update 2 of 2|Second update - 100% (200.0 MB of 200.0 MB)|100' ($script:shown -join ';')
 # Updates that are through between two looks, and after the last one, still get their line
 $script:said.Clear(); $script:shown.Clear()
 $script:jobSteps = @(@{ I = 1; P = 30; D = 3MB; T = 10MB }, @{ I = 3; P = 60; D = 6MB; T = 10MB })
-Wait-UpdateJob -Job (New-TestJob) -Kind Download -Row @(1..6 | ForEach-Object { [pscustomobject]@{ Title = ('Update {0}' -f $_) } })
+Wait-UpdateJob -Job (New-TestJob) -Kind Download -Row @(1..6 | ForEach-Object { [pscustomobject]@{ Title = ('Update {0}' -f $_); Fetched = 0.0 } })
 Test-Update 'the loop: every update has its line, seen or not' 'Downloading 1 of 6: Update 1;Downloading 2 of 6: Update 2;Downloading 3 of 6: Update 3;Downloading 4 of 6: Update 4;Downloading 5 of 6: Update 5;Downloading 6 of 6: Update 6' ($script:said -join ';')
 Test-Update 'the loop: the bar shows the one it is at' 'Windows Update: downloading update 2 of 6|Update 2 - 30% (3.0 MB of 10.0 MB)|30;Windows Update: downloading update 4 of 6|Update 4 - 60% (6.0 MB of 10.0 MB)|60' ($script:shown -join ';')
 $script:jobSteps = @(
@@ -926,6 +936,99 @@ else {
     $marks = Get-CleanMgrHandlerPlan -Present @() -Wanted $CleanMgrHandlers
     Test-Mark 'a machine without handlers' '0|0' ('{0}|{1}' -f @($marks.On).Count, @($marks.Off).Count)
     Test-Mark 'the list does not name the recycle bin' 'False' ([string]($CleanMgrHandlers -contains 'Recycle Bin'))
+}
+
+# The download cache of Windows Update is emptied after the updates are installed. Up to
+# 2026.12.23.1 the Cleanup step emptied it before the Windows Update step: an update that
+# Windows had downloaded by itself was still marked as downloaded, its installation failed
+# with 0x80246010, and the run reset Windows Update to get over what it had done itself.
+# So the steps themselves are run here, with stand-ins for what they call, and nothing is
+# deleted: the folder of Windows is a made-up one, and every question is answered with no.
+function Test-Cache([string]$What, [string]$Want, [string]$Got) {
+    if ($Got -ne $Want) { $script:bad++; 'FAIL the update cache {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   the update cache {0}' -f $What }
+}
+if (-not (Get-Command Get-UpdateCacheKeepReason -CommandType Function -ErrorAction SilentlyContinue)) {
+    $bad++; 'FAIL the update cache is emptied without asking whether an update still needs it (no Get-UpdateCacheKeepReason)'
+}
+else {
+    Test-Cache 'goes when nothing needs it' '' (Get-UpdateCacheKeepReason -Known $true)
+    Test-Cache 'stays for an update that is downloaded and not installed' '1 update is downloaded and waits to be installed' (Get-UpdateCacheKeepReason -Known $true -Waiting 1)
+    Test-Cache 'stays for several of them' '3 updates are downloaded and wait to be installed' (Get-UpdateCacheKeepReason -Known $true -Waiting 3)
+    Test-Cache 'stays while a restart has to finish an update' 'Windows needs a restart first; a later run empties it' (Get-UpdateCacheKeepReason -Known $true -Restart $true)
+    Test-Cache 'stays when Windows Update does not answer' 'Windows Update does not say whether an update still needs it' (Get-UpdateCacheKeepReason -Known $false)
+}
+# Windows refuses its update interface's own answer about a restart (Microsoft.Update.SystemInfo)
+# to a remote session, so a remote run would never empty the cache. The registry has it too
+$stateOf = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-UpdateCacheState' }, $false) | Select-Object -First 1 -Wait
+Test-Cache 'asks about a restart in a way that works in a remote session too' 'True|False' ('{0}|{1}' -f ([string]$stateOf).Contains('Test-PendingReboot'), ([string]$stateOf).Contains('Microsoft.Update.SystemInfo'))
+$stepList = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$StepDefinitions' }, $false) | Select-Object -First 1 -Wait
+$cacheFolder = Join-Path ([IO.Path]::GetTempPath()) ('win-maint-cache-test-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path (Join-Path (Join-Path $cacheFolder 'SoftwareDistribution') 'Download') -Force
+$realWindir = $env:windir
+$realProgramData = $env:ProgramData
+$realSystemDrive = $env:SystemDrive
+try {
+    $env:windir = $cacheFolder; $env:ProgramData = $cacheFolder; $env:SystemDrive = $cacheFolder
+    & {
+        $calls = New-Object System.Collections.Generic.List[string]
+        foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'Invoke-Cleanup', 'Clear-UpdateDownloadCache' }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
+        $emptyIt = ${function:Clear-UpdateDownloadCache}
+        $told = New-Object System.Collections.Generic.List[string]
+        function Write-Section { }
+        function Write-Info { param([string]$Message, [string]$ForegroundColor) $told.Add($Message) }
+        function Confirm-Action { param($Target, $Action) $calls.Add('asked'); return $script:cacheAnswer }
+        function Remove-OldFiles { param($Path, $OlderThanDays, $Filter) if ($Path -like '*Download') { $calls.Add('emptied') } }
+        function Remove-Folder { }
+        function Add-PendingUndo { }
+        function Remove-PendingUndo { }
+        function Stop-Service { }
+        function Start-Service { }
+        function Get-UpdateCacheState { return $script:cacheState }
+        function Invoke-WindowsUpdate { $calls.Add('updates'); if ($script:updatesFail) { throw 'no server' } }
+        function Clear-UpdateDownloadCache { $calls.Add('cache') }
+        $UsersRoot = $cacheFolder; $LeftoverFolders = @(); $UpdateBackupSuffix = '.bak'; $UpdateBackupAge = 7
+        $DaysToDelete = 1; $IisLogAge = 30
+        [switch]$SkipEventLogs = $true; [switch]$SkipBrowserCache = $true; [switch]$SkipRecycleBin = $true; [switch]$SkipProfileCleanup = $true
+        $DeleteShadowCopies = $false; $SkipShadowCopies = $false
+        $script:cacheAnswer = $false; $script:updatesFail = $false
+        $steps = @(. ([scriptblock]::Create($stepList.Right.Extent.Text)))
+        $order = {
+            param([bool]$NoCleanup, [bool]$NoUpdate)
+            $calls.Clear()
+            $SkipCleanup = $NoCleanup; $SkipWindowsUpdate = $NoUpdate
+            foreach ($step in $steps) {
+                if (($step.Key -eq 'Cleanup' -and -not $NoCleanup) -or ($step.Key -eq 'Update' -and -not $NoUpdate)) {
+                    try { & $step.Action $null } catch { $calls.Add('failed: ' + $_.Exception.Message) }
+                }
+            }
+            return (@($calls | Where-Object { $_ -ne 'asked' }) -join ', ')
+        }
+        Test-Cache 'is emptied after the updates, not before them' 'updates, cache' (& $order $false $false)
+        Test-Cache 'is emptied by the Cleanup step when no updates are looked for' 'cache' (& $order $false $true)
+        Test-Cache 'is left alone without the Cleanup step' 'updates' (& $order $true $false)
+        $script:updatesFail = $true
+        Test-Cache 'is emptied after updates that failed too, and the step still fails' 'updates, cache, failed: no server' (& $order $false $false)
+
+        $script:cacheAnswer = $true
+        $emptied = {
+            param($State, [hashtable]$With = @{}, [bool]$Preview = $false)
+            $calls.Clear(); $told.Clear(); $script:cacheState = $State
+            $WhatIfPreference = $Preview
+            if ($Preview) { $script:cacheAnswer = $false } else { $script:cacheAnswer = $true }
+            & $emptyIt @With
+            return ('{0}|{1}' -f ($calls -join ', '), ($told -join '; '))
+        }
+        Test-Cache 'is not touched while a downloaded update waits' '|The update download cache stays: 1 update is downloaded and waits to be installed.' (& $emptied @{ Known = $true; Waiting = 1; Restart = $false })
+        Test-Cache 'is deleted when nothing waits' 'asked, emptied|' (& $emptied @{ Known = $true; Waiting = 0; Restart = $false })
+        $after = @{ AfterUpdates = $true }
+        if (@($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] -and $n.Name.Extent.Text -eq '$AfterUpdates' }, $true)).Count -eq 0) { $after = @{} }
+        # A preview installs nothing, so what waits then would be installed by a real run
+        Test-Cache 'in a preview after the updates is what a real run would empty' 'asked|' (& $emptied @{ Known = $true; Waiting = 1; Restart = $false } $after $true)
+    }
+}
+finally {
+    $env:windir = $realWindir; $env:ProgramData = $realProgramData; $env:SystemDrive = $realSystemDrive
+    Remove-Item -LiteralPath $cacheFolder -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # The deletes of the Cleanup step do not go by paths. The step runs as an administrator or
