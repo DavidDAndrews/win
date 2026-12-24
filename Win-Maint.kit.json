@@ -1,13 +1,13 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.23.3",
+  "version": "2026.12.23.4",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1141219, "sha256": "d90ce4e09308b79b327e4faba283623d8cf12a2878d04fc32c13ed70852d947b" }
+    { "name": "Win-Maint.ps1", "size": 1143235, "sha256": "d3a47a717265fad4f3c0e728ad8ebe7f05004a8052b46c76927bebd334716829" }
   ],
   "notes": [
-    "After updates were installed, the Windows Update page in Settings could go on listing them as \"Pending install\", even after a restart.",
-    "A run now has Windows check for updates itself at the end of the Windows Update step, so that page shows what is installed.",
-    "The report no longer says on every Windows Server that a disk check is waiting for a restart when none was scheduled."
+    "In a remote desktop session the clean-up could delete the session's own temporary folder, because it was empty. That folder now stays.",
+    "That is what made Windows Update fail with \"The system cannot find the path specified\", left disk use out of the report and slowed Disk Cleanup.",
+    "If the temporary folder has gone for any other reason, a run makes it again before each step."
   ],
-  "signature": "VKdPlTyDpG1AfVzNQvwhM770TOX4GCcF9ewBYm9u2LwKR5Wde76JXYAJFf20iipr6v7bGwakWSXBctd7pNhXX6qxPxjOkDsrxb8F0stiQqDT8dXJ7iSUcRrP1QSyG/KJ4QbdG+KjH/hoCQ52vlygdY/s6jkZ9H69YPQnCi7oeK4Tcc0rTcLTjcfr0UfiFb9eELV/YVkDE/CRHS/dCl/WWspHr8eB2LcJxSOWUku10bmvhpWhbnDzMFcVKlqK323xsUQW9P0q7mVEP0PS9FCwXlBPWr19Be/oXAXc89BVkRQ8PSKNU9EOG1HkosbE9tmPGC5zD5pqbctvxfHZvgP5f6mnutgbyjnrFrftAQIV/kJypkgnWh2AJlx9Rwb0OT3lY3DlU9VoV1FQRQzXY/4FUlRG/HjYPs039Gm11Hyz5p/EnGvFGx21qnZqy9f6XubiYUyDXJvOFVPnkZ1IU1pG5n7NwM8C8DHol5G22PrhLSGbSbGz2uDekJDVoeYb4rNR"
+  "signature": "Oaol7a4hs5HlqerorcM7Fv1fnLeKmNsoE38ekRuij2pSRVEEuSIHyUFO93zQASkKF9gXYCC996Zahzhn93JPsQH6Eq5k+hrX27g6fapJMf6bg/2PR/VtenYU7Bisg5RcPaGgCiIwnYbnZB1N9cCC7w3cjaEFT882bJ9rDztku3t3s5P7MX68vvqvPKJ9/A/7ksdc36+nsYhHgzsLdH4E6AgD7afqwSY4ckfyMgjFLJ6TObukyct4p2xnC4VLfDxgAr9XPcWJQqrFPq7u9f0Q17FkEFAhJT7ytDEZVE3gqGSojh8vks3Q+i6dKBLHFKo0mfUBzitMeWC9erbjOeS8KyYIm9Lca03pu+DaaqL0NKJna3t1Qma27ULEA+oB6yNcEsNnU1kxoJN3GrnvMAhcE4vUiNxQkflvI8OFtl3cMSzF9GJ0KLNrvB3DT8pcf09o+hsvvKAb6K/Ggfy8w9Qw7GbXrpVyCqMAPufZkNzqXV0si6ye2Ul1+1wOzPeouM1I"
 }
