@@ -14,7 +14,7 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Get-UpdateSizeText', 'ConvertTo-UpdateRow', 'Get-UpdateCacheKeepReason', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Get-UpdateSizeText', 'ConvertTo-UpdateRow', 'Get-UpdateCacheKeepReason', 'Test-UpdatePageStale', 'Test-BootCheckScheduled', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids', '$CleanMgrHandlers') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
@@ -957,6 +957,45 @@ else {
     Test-Cache 'stays while a restart has to finish an update' 'Windows needs a restart first; a later run empties it' (Get-UpdateCacheKeepReason -Known $true -Restart $true)
     Test-Cache 'stays when Windows Update does not answer' 'Windows Update does not say whether an update still needs it' (Get-UpdateCacheKeepReason -Known $false)
 }
+
+# Windows' own update page (Settings, Windows Update) keeps the list of the last check that
+# Windows made itself, over restarts too. What a run installs does not reach it: a server that
+# was up to date went on showing four updates as "Pending install" (up to 2026.12.23.2).
+function Test-Page([string]$What, [string]$Want, [string]$Got) {
+    if ($Got -ne $Want) { $script:bad++; 'FAIL the update page {0}: [{1}] <> [{2}]' -f $What, $Got, $Want } else { 'ok   the update page {0}' -f $What }
+}
+if (-not (Get-Command Test-UpdatePageStale -CommandType Function -ErrorAction SilentlyContinue)) {
+    $bad++; 'FAIL the update page is never brought up to date (no Test-UpdatePageStale)'
+}
+else {
+    $checked = [datetime]'2026-12-23 17:34'
+    Test-Page 'is old when a run installed something after the last check' 'True' (Test-UpdatePageStale -LastCheck $checked -LastInstall ([datetime]'2026-12-23 19:03'))
+    Test-Page 'is not old when Windows has checked since' 'False' (Test-UpdatePageStale -LastCheck $checked -LastInstall ([datetime]'2026-12-23 12:00'))
+    Test-Page 'is not old when no run installed anything' 'False' (Test-UpdatePageStale -LastCheck $checked -LastInstall $null)
+    Test-Page 'is old after a repair, which takes the history with it' 'True' (Test-UpdatePageStale -LastCheck $checked -LastInstall $null -Repaired $true)
+    Test-Page 'has no list where Windows never checked' 'False' (Test-UpdatePageStale -LastCheck $null -LastInstall $checked -Repaired $true)
+    Test-Page 'has no list where Windows gives its empty date' 'False' (Test-UpdatePageStale -LastCheck ([datetime]'1899-12-30') -LastInstall $checked)
+}
+
+# Which entries of BootExecute are a disk check that somebody scheduled. Windows Server has
+# "autocheck autochk /q /v *" there as it comes, which the report took for one.
+if (-not (Get-Command Test-BootCheckScheduled -CommandType Function -ErrorAction SilentlyContinue)) {
+    $bad++; 'FAIL a scheduled disk check is taken from any option of autochk (no Test-BootCheckScheduled)'
+}
+else {
+    foreach ($case in @(
+            @('Windows 10 and 11 as they come', 'False', @('autocheck autochk *')),
+            @('Windows Server as it comes', 'False', @('autocheck autochk /q /v *')),
+            @('volumes left out of the check at start-up', 'False', @('autocheck autochk /k:D *')),
+            @('nothing there', 'False', @()),
+            @('a check of C:', 'True', @('autocheck autochk /p \??\C:', 'autocheck autochk *')),
+            @('a check of C: on Windows Server', 'True', @('autocheck autochk /p \??\C:', 'autocheck autochk /q /v *')),
+            @('a check for bad sectors', 'True', @('autocheck autochk /r \??\D:', 'autocheck autochk *'))
+        )) {
+        $got = [string](Test-BootCheckScheduled -BootExecute $case[2])
+        if ($got -ne $case[1]) { $bad++; 'FAIL disk check at the next start, {0}: {1}' -f $case[0], $got } else { 'ok   disk check at the next start, {0}: {1}' -f $case[0], $got }
+    }
+}
 # Windows refuses its update interface's own answer about a restart (Microsoft.Update.SystemInfo)
 # to a remote session, so a remote run would never empty the cache. The registry has it too
 $stateOf = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-UpdateCacheState' }, $false) | Select-Object -First 1 -Wait
@@ -986,6 +1025,7 @@ try {
         function Get-UpdateCacheState { return $script:cacheState }
         function Invoke-WindowsUpdate { $calls.Add('updates'); if ($script:updatesFail) { throw 'no server' } }
         function Clear-UpdateDownloadCache { $calls.Add('cache') }
+        function Sync-UpdatePage { $calls.Add('page') }
         $UsersRoot = $cacheFolder; $LeftoverFolders = @(); $UpdateBackupSuffix = '.bak'; $UpdateBackupAge = 7
         $DaysToDelete = 1; $IisLogAge = 30
         [switch]$SkipEventLogs = $true; [switch]$SkipBrowserCache = $true; [switch]$SkipRecycleBin = $true; [switch]$SkipProfileCleanup = $true
@@ -1003,11 +1043,11 @@ try {
             }
             return (@($calls | Where-Object { $_ -ne 'asked' }) -join ', ')
         }
-        Test-Cache 'is emptied after the updates, not before them' 'updates, cache' (& $order $false $false)
+        Test-Cache 'is emptied after the updates, not before them, and Windows checks last' 'updates, cache, page' (& $order $false $false)
         Test-Cache 'is emptied by the Cleanup step when no updates are looked for' 'cache' (& $order $false $true)
-        Test-Cache 'is left alone without the Cleanup step' 'updates' (& $order $true $false)
+        Test-Cache 'is left alone without the Cleanup step' 'updates, page' (& $order $true $false)
         $script:updatesFail = $true
-        Test-Cache 'is emptied after updates that failed too, and the step still fails' 'updates, cache, failed: no server' (& $order $false $false)
+        Test-Cache 'is emptied after updates that failed too, and the step still fails' 'updates, cache, page, failed: no server' (& $order $false $false)
 
         $script:cacheAnswer = $true
         $emptied = {
