@@ -1,13 +1,12 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.21.1",
+  "version": "2026.12.23.1",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1131304, "sha256": "7f3441a84dbd86b08962abe00c1cb034e4ca2e4ce655f6af012f43ff29d2e787" }
+    { "name": "Win-Maint.ps1", "size": 1131854, "sha256": "f8deed6674bfb6b0d6af242b38aab18b0a4c1149a89fc97e599369cb5000af2a" }
   ],
   "notes": [
-    "The web launcher also removes the old version's Maintenance shortcut where it lies in C:\\SVC itself, not only on the desktops.",
-    "With the old version it removes CopyDownToC.cmd too, the batch file that copied the old kit onto a machine.",
-    "The script itself is as in 2026.12.18.1: only the web launcher is changed."
+    "Windows Update: an update that Windows is still finishing no longer reads \"100%\" again and again. It says \"finishing\", with the time so far.",
+    "Windows gives no percentage for that last part, so the bar shows that it is busy instead of standing full."
   ],
-  "signature": "T4aMG6DTd/PFiBYT2Yhksro01wig6la2aS6exRHoqW4xtxeAh3gzGDloe1Oh0fTV0D1aSvoykEi6IeS/jqGi6GVXED875csQHSARNUSaOY4c7dEPN0SO26hd7JTPmn9HPTnDXMRGpLF+nWaVFX5GnkCVVe1hj4Zt/5Rl8DZHA2+wWJFrQqCqw+r/IKNwxCoLuEp50M/ILeJLnk2ZJpBJ7+HVMhqEpk3YGZi7GJSZEOg9L4wbjKIT/oP8/KeS7HtiFrhNVm688p/GN6k8YD9iLD9ffAbgnGEz6ocxFI+8S/6EqHmzxZWaQaEnwRoEoTeKrmgorNvEGkRqTZIJKyVmkj0DH0kuHuRxMbkXTyKkRzmGHf+WGiqIhIFZBbgCzi6O6h2PTq/R6/fs2Nxi6YOG6om0bIskn9gaHDP6jBoaa5fq2v2JN+By10YUy5jJbHi1X6QiuuQFxWJ1/ymQU8YG6eBG1leJlogLUkAraUfgbczP/i/V+XdmbqC9Vj4tJ3M1"
+  "signature": "fzxGaz73TaglCxTg1mZZ38P93Upnz0Nz3ltN4CrdrYtAYYVCQbo/jwcuc0rxYYGKbzs8OgmTV4EOXAW0x5AbjggCBLCaZvuTu3uW2FBffWcvm+Bl1nVkT/ZGbhPRYoXvA7QyzFt6PWd4DMh+aSp7P4GQlezdybkQXDprUBBWN6OdofmZ2R/WgPbFgNRdeE5eAdzLsolUVlS310L4TTXfhS/yW5v+nY42/SGQKx1KazerqFPmDaJnhM3CVAHyk8M2eHgsCg4lnsBzKANp++BKC9YUjK8tdDgUMHJJHOfKVgprF2wo7MGn19LstszlMn+XTazIOyrJE+8lz3A3KXcHHNzToCXggDaBdnka5TsFxJ89zmsBcQsyeS60p67SRCxDezhBypil/z6QIF9LR9old6Vc6w4qL602wBaqeXKVwwlHNRdbm1vTZFX6oXLn/Er+4csEPay2fjB3qby/c72NZ52CzM95TslRS/baUrrK1Y+4qQQceAsU13XkPEQ8c+z+"
 }

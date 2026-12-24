@@ -450,7 +450,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.21.1'
+$ScriptVersion = '2026.12.23.1'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -783,7 +783,8 @@ function Test-LiveConsole {
 }
 
 function Write-ProgressLine {
-    # Redraws one console line in place: [=========>          ]  42.0%  <status>.
+    # Redraws one console line in place: [=========>          ]  42.0%  <status>. With
+    # -Percent below 0, where nobody knows how far it is: [..............................]  <status>.
     # Call with -Clear to blank the line before writing anything else.
     param([double]$Percent, [string]$Status, [switch]$Clear)
     $width = (Get-ConsoleWidth) - 1
@@ -792,7 +793,7 @@ function Write-ProgressLine {
     $filled = [int][Math]::Floor($barWidth * [Math]::Min(100, [Math]::Max(0, $Percent)) / 100)
     $bar = ('=' * $filled)
     if ($filled -lt $barWidth) { $bar += '>' + (' ' * ($barWidth - $filled - 1)) }
-    $line = ('  [{0}] {1,5:N1}%  {2}' -f $bar, $Percent, $Status)
+    $line = if ($Percent -lt 0) { '  [{0}]  {1}' -f ('.' * $barWidth), $Status } else { '  [{0}] {1,5:N1}%  {2}' -f $bar, $Percent, $Status }
     if ($line.Length -gt $width) { $line = $line.Substring(0, $width) }
     $previous = [Console]::ForegroundColor
     [Console]::ForegroundColor = 'Cyan'
@@ -4551,9 +4552,10 @@ function Get-UpdateProgressText {
     # -Total are the bytes of a download, below 0 when not known. -Elapsed: the seconds this
     # update has taken. -Quiet: the seconds since anything changed; from $UpdateQuietSeconds
     # on the texts say so, and with -Working 'Yes' or 'No' whether Windows is at work on it,
-    # which is how an update that is slow is told from one that hangs. An update that stands
-    # at 100% and is not through is finishing: Windows Update counts a large update as
-    # installed long before Windows' servicing is done with it. Pure.
+    # which is how an update that is slow is told from one that hangs. An installation that
+    # stands at 100% and is not through is finishing: Windows Update counts a large update
+    # as installed long before Windows' servicing is done with it, and gives no percentage
+    # for that part. So none is shown: Percent is -1, a busy bar. Pure.
     param([ValidateSet('Download', 'Install')][string]$Kind, [int]$Index, [int]$Count, [string]$Title, [double]$Percent,
         [double]$Done = -1, [double]$Total = -1, [double]$Elapsed = 0, [double]$Quiet = 0, [string]$Working = '')
     $share = [Math]::Max(0.0, [Math]::Min(100.0, $Percent))
@@ -4561,17 +4563,24 @@ function Get-UpdateProgressText {
     if ($name.Length -gt 90) { $name = $name.Substring(0, 87) + '...' }
     $how = '{0:N0}%' -f $share
     if ($Kind -eq 'Download' -and $Total -gt 0 -and $Done -ge 0) { $how += ' ({0} of {1})' -f (Format-Size $Done), (Format-Size $Total) }
+    $finishing = ($Kind -eq 'Install' -and $share -ge 100)
     $still = ''
     if ($Quiet -ge $UpdateQuietSeconds) {
-        $still = $(if ($share -ge 100) { ', finishing for {0}' } else { ', no change for {0}' }) -f (Format-Duration $Quiet)
+        $still = $(if ($finishing) { ' for {0}' } else { ', no change for {0}' }) -f (Format-Duration $Quiet)
         if ($Working -eq 'Yes') { $still += ': Windows is still working on it' }
         elseif ($Working -eq 'No') { $still += ' and no sign of work' }
+    }
+    $line = '{0} after {1}{2}' -f $how, (Format-Duration $Elapsed), $still
+    if ($finishing) {
+        $how = 'finishing'
+        $share = -1.0
+        $line = '{0} so far, finishing{1} (Windows gives no percentage for this part)' -f (Format-Duration $Elapsed), $still
     }
     return @{
         Activity = ('Windows Update: {0} update {1} of {2}' -f $(if ($Kind -eq 'Download') { 'downloading' } else { 'installing' }), ($Index + 1), $Count)
         Status   = ('{0} - {1}{2}' -f $name, $how, $still)
         Percent  = $share
-        Line     = ('{0} after {1}{2}' -f $how, (Format-Duration $Elapsed), $still)
+        Line     = $line
     }
 }
 
