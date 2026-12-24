@@ -754,11 +754,17 @@ $view = Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A'
 Test-Update 'an installation that stands still while Windows works' 'Update A - 20%, no change for 4 min: Windows is still working on it' $view.Status
 Test-Update 'the same in the log' '20% after 10 min, no change for 4 min: Windows is still working on it' $view.Line
 Test-Update 'an installation with no sign of work' 'Update A - 20%, no change for 4 min and no sign of work' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Elapsed 600 -Quiet 240 -Working 'No').Status
-Test-Update 'at 100% and not through: it is finishing' 'Update A - 100%, finishing for 10 min: Windows is still working on it|100% after 14 min, finishing for 10 min: Windows is still working on it' ((Get-UpdateProgressText -Kind Install -Index 4 -Count 5 -Title 'Update A' -Percent 100 -Elapsed 840 -Quiet 600 -Working 'Yes') | ForEach-Object { $_.Status + '|' + $_.Line })
+# At 100% an installation is handed to Windows' servicing, which gives no percentage. A log
+# that said "100%" every two minutes read as if something were wrong (the owner, 2026-12-23)
+$gap = ' (Windows gives no percentage for this part)'
+Test-Update 'an installation at 100% is finishing: no percentage, a busy bar' ('Update A - finishing for 10 min: Windows is still working on it|14 min so far, finishing for 10 min: Windows is still working on it' + $gap + '|-1') ((Get-UpdateProgressText -Kind Install -Index 4 -Count 5 -Title 'Update A' -Percent 100 -Elapsed 840 -Quiet 600 -Working 'Yes') | ForEach-Object { $_.Status + '|' + $_.Line + '|' + $_.Percent })
+Test-Update 'finishing with no sign of work' ('14 min so far, finishing for 10 min and no sign of work' + $gap) (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 100 -Elapsed 840 -Quiet 600 -Working 'No').Line
+Test-Update 'finishing since a moment ago' ('2 min so far, finishing' + $gap) (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 100 -Elapsed 120 -Quiet 20 -Working 'Yes').Line
+Test-Update 'a download at 100% keeps its percentage' 'Update A - 100% (10.0 MB of 10.0 MB), no change for 2 min|100' ((Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'Update A' -Percent 100 -Done (10MB) -Total (10MB) -Quiet 120) | ForEach-Object { $_.Status + '|' + $_.Percent })
 Test-Update 'standing still, not yet known whether at work' 'Update A - 20%, no change for 2 min' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Quiet 120).Status
 Test-Update 'a short pause is not worth a word' 'Update A - 20%' (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'Update A' -Percent 20 -Quiet 30 -Working 'No').Status
-Test-Update 'an installation shows no bytes' 'Windows Update: installing update 3 of 3|Update A - 100%' ((Get-UpdateProgressText -Kind Install -Index 2 -Count 3 -Title 'Update A' -Percent 100 -Done 5 -Total 10) | ForEach-Object { $_.Activity + '|' + $_.Status })
-Test-Update 'a share above 100 or below 0' '100|0' ((Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent 140).Percent, (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent -5).Percent -join '|')
+Test-Update 'an installation shows no bytes' 'Windows Update: installing update 3 of 3|Update A - 60%' ((Get-UpdateProgressText -Kind Install -Index 2 -Count 3 -Title 'Update A' -Percent 60 -Done 5 -Total 10) | ForEach-Object { $_.Activity + '|' + $_.Status })
+Test-Update 'a share above 100 or below 0' '100|0' ((Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'x' -Percent 140).Percent, (Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title 'x' -Percent -5).Percent -join '|')
 Test-Update 'a download whose size is not known yet' 'x - 0%' (Get-UpdateProgressText -Kind Download -Index 0 -Count 1 -Title 'x' -Percent 0 -Done 0 -Total 0).Status
 Test-Update 'a very long title is cut' '90' ([string](((Get-UpdateProgressText -Kind Install -Index 0 -Count 1 -Title ('T' * 200) -Percent 1).Status -replace ' - 1%$', '').Length))
 Test-Update 'work between two looks' 'True|False' ((Test-UpdateBusy -Before 10 -After 10.6), (Test-UpdateBusy -Before 10 -After 10.2) -join '|')
@@ -822,7 +828,7 @@ $script:jobSteps = @(
 $script:said.Clear(); $script:shown.Clear()
 $UpdateBeatSeconds = 0
 Wait-UpdateJob -Job (New-TestJob) -Kind Install -Row $rows
-Test-Update 'the loop: an installation, with a line for the log now and then' 'Installing 1 of 2: First update|  0% after 1 s|  50% after 1 s|Installing 2 of 2: Second update|  10% after 1 s|  100% after 1 s' ((@($script:said) -replace 'after \d+ s', 'after 1 s') -join '|')
+Test-Update 'the loop: an installation, with a line for the log now and then' 'Installing 1 of 2: First update|  0% after 1 s|  50% after 1 s|Installing 2 of 2: Second update|  10% after 1 s|  1 s so far, finishing (Windows gives no percentage for this part)' ((@($script:said) -replace '\b\d+ s\b', '1 s') -join '|')
 
 # The recycle bins. On a volume with permissions every account has a bin of its own: a
 # folder named after the account's SID in the volume's bin folder. A volume without

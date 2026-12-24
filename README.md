@@ -212,6 +212,10 @@ programs that install updates (Windows' servicing, the installer, and whatever t
 services start) and says **Windows is still working on it** while they use the processor, and
 **no sign of work** when they do not. It never ends an update itself.
 
+Windows Update calls a large update installed long before Windows has finished with it, and
+gives no percentage for that last part. Win-Maint then says **finishing**, with the time it has
+taken so far, in place of a figure that stands at 100%.
+
 Updates are found, downloaded and installed through Windows' own update interface, which every
 Windows has. The PSWindowsUpdate module, which earlier versions fetched from the PowerShell
 Gallery, is no longer needed. Windows Update does not install anything for a remote PowerShell
