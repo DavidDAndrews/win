@@ -1,12 +1,14 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.23.1",
+  "version": "2026.12.23.2",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1131854, "sha256": "f8deed6674bfb6b0d6af242b38aab18b0a4c1149a89fc97e599369cb5000af2a" }
+    { "name": "Win-Maint.ps1", "size": 1137137, "sha256": "72296bd4c5285266bcefc29d98b2aa33eb8fd8c030dd2d31dc9ae9ef845fa0ea" }
   ],
   "notes": [
-    "Windows Update: an update that Windows is still finishing no longer reads \"100%\" again and again. It says \"finishing\", with the time so far.",
-    "Windows gives no percentage for that last part, so the bar shows that it is busy instead of standing full."
+    "Windows Update: the sizes shown are what was really downloaded. Before, a cumulative update was listed with the most it could be, tens of GB.",
+    "Windows only knows the real size once a download runs, so the sizes come in a second list, after the downloads and before the installation.",
+    "The update download cache is emptied after the updates, not before. An update Windows had already downloaded failed with 0x80246010 and set off a repair.",
+    "The cache also stays while a downloaded update is not installed yet, or while an installed one waits for a restart."
   ],
-  "signature": "fzxGaz73TaglCxTg1mZZ38P93Upnz0Nz3ltN4CrdrYtAYYVCQbo/jwcuc0rxYYGKbzs8OgmTV4EOXAW0x5AbjggCBLCaZvuTu3uW2FBffWcvm+Bl1nVkT/ZGbhPRYoXvA7QyzFt6PWd4DMh+aSp7P4GQlezdybkQXDprUBBWN6OdofmZ2R/WgPbFgNRdeE5eAdzLsolUVlS310L4TTXfhS/yW5v+nY42/SGQKx1KazerqFPmDaJnhM3CVAHyk8M2eHgsCg4lnsBzKANp++BKC9YUjK8tdDgUMHJJHOfKVgprF2wo7MGn19LstszlMn+XTazIOyrJE+8lz3A3KXcHHNzToCXggDaBdnka5TsFxJ89zmsBcQsyeS60p67SRCxDezhBypil/z6QIF9LR9old6Vc6w4qL602wBaqeXKVwwlHNRdbm1vTZFX6oXLn/Er+4csEPay2fjB3qby/c72NZ52CzM95TslRS/baUrrK1Y+4qQQceAsU13XkPEQ8c+z+"
+  "signature": "Ifr2oobLDxlTeiHsA0NmI63vCW864d/9pB9AT+Nu7Hc4KMlJ9rdIgaTtIws6Hli29P+wV0BZ8NVu7ucJ8TvKpsV+ZnJCT5lKfgf1zdflrSUUd0d9sSMRuUVyvttuY1owiYoQQrJTjYka+71zPgI48N7s8aJTFbK+ncNY2fk8dr0/YWWKTcsiKJTrwRhUlgCfhysce2wIZ/Hw8EsUvPjo7h9yyB2ry7vb2slazGL2mTarDlPe47lG7ic0/y2EP++/6mJIdVbeJlQMt4QlXtNe0cnn45qSnJYs+TvrdtDd2OdU2TEKT8MvdU5MoIbRcAZ3nURsnqhsrif61Wr8mE0+e+EbkQTPfvPsCLWEu6tMtEc7O7rsZZ7qR/bP38t5nOTgdSkBlglUQRRhUUkmHpIWEqj4icX3x/ykx3iRIR4ZZmtSk2tJmOciTb5EevpvHqpGdeLfPdpNLeMyCb1IV+tSZE5HgSS5wMMLa3xUjzikgXEJ2MrsF0WhzN8Xi/GrNz3f"
 }
