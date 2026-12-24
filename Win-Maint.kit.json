@@ -1,14 +1,13 @@
 {
   "name": "Win-Maint",
-  "version": "2026.12.23.2",
+  "version": "2026.12.23.3",
   "files": [
-    { "name": "Win-Maint.ps1", "size": 1137137, "sha256": "72296bd4c5285266bcefc29d98b2aa33eb8fd8c030dd2d31dc9ae9ef845fa0ea" }
+    { "name": "Win-Maint.ps1", "size": 1141219, "sha256": "d90ce4e09308b79b327e4faba283623d8cf12a2878d04fc32c13ed70852d947b" }
   ],
   "notes": [
-    "Windows Update: the sizes shown are what was really downloaded. Before, a cumulative update was listed with the most it could be, tens of GB.",
-    "Windows only knows the real size once a download runs, so the sizes come in a second list, after the downloads and before the installation.",
-    "The update download cache is emptied after the updates, not before. An update Windows had already downloaded failed with 0x80246010 and set off a repair.",
-    "The cache also stays while a downloaded update is not installed yet, or while an installed one waits for a restart."
+    "After updates were installed, the Windows Update page in Settings could go on listing them as \"Pending install\", even after a restart.",
+    "A run now has Windows check for updates itself at the end of the Windows Update step, so that page shows what is installed.",
+    "The report no longer says on every Windows Server that a disk check is waiting for a restart when none was scheduled."
   ],
-  "signature": "Ifr2oobLDxlTeiHsA0NmI63vCW864d/9pB9AT+Nu7Hc4KMlJ9rdIgaTtIws6Hli29P+wV0BZ8NVu7ucJ8TvKpsV+ZnJCT5lKfgf1zdflrSUUd0d9sSMRuUVyvttuY1owiYoQQrJTjYka+71zPgI48N7s8aJTFbK+ncNY2fk8dr0/YWWKTcsiKJTrwRhUlgCfhysce2wIZ/Hw8EsUvPjo7h9yyB2ry7vb2slazGL2mTarDlPe47lG7ic0/y2EP++/6mJIdVbeJlQMt4QlXtNe0cnn45qSnJYs+TvrdtDd2OdU2TEKT8MvdU5MoIbRcAZ3nURsnqhsrif61Wr8mE0+e+EbkQTPfvPsCLWEu6tMtEc7O7rsZZ7qR/bP38t5nOTgdSkBlglUQRRhUUkmHpIWEqj4icX3x/ykx3iRIR4ZZmtSk2tJmOciTb5EevpvHqpGdeLfPdpNLeMyCb1IV+tSZE5HgSS5wMMLa3xUjzikgXEJ2MrsF0WhzN8Xi/GrNz3f"
+  "signature": "VKdPlTyDpG1AfVzNQvwhM770TOX4GCcF9ewBYm9u2LwKR5Wde76JXYAJFf20iipr6v7bGwakWSXBctd7pNhXX6qxPxjOkDsrxb8F0stiQqDT8dXJ7iSUcRrP1QSyG/KJ4QbdG+KjH/hoCQ52vlygdY/s6jkZ9H69YPQnCi7oeK4Tcc0rTcLTjcfr0UfiFb9eELV/YVkDE/CRHS/dCl/WWspHr8eB2LcJxSOWUku10bmvhpWhbnDzMFcVKlqK323xsUQW9P0q7mVEP0PS9FCwXlBPWr19Be/oXAXc89BVkRQ8PSKNU9EOG1HkosbE9tmPGC5zD5pqbctvxfHZvgP5f6mnutgbyjnrFrftAQIV/kJypkgnWh2AJlx9Rwb0OT3lY3DlU9VoV1FQRQzXY/4FUlRG/HjYPs039Gm11Hyz5p/EnGvFGx21qnZqy9f6XubiYUyDXJvOFVPnkZ1IU1pG5n7NwM8C8DHol5G22PrhLSGbSbGz2uDekJDVoeYb4rNR"
 }

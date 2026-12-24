@@ -452,7 +452,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.23.2'
+$ScriptVersion = '2026.12.23.3'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -486,6 +486,8 @@ $StepDefinitions = @(
             try { Invoke-WindowsUpdate }
             catch { $failure = $_ }
             if (-not $SkipCleanup) { Clear-UpdateDownloadCache -AfterUpdates }
+            # Last, because emptying the cache stops Windows Update for a moment
+            Sync-UpdatePage
             if ($failure) { throw $failure }
         }
     }
@@ -2682,6 +2684,14 @@ function Invoke-ComponentRepair {
 #endregion
 
 #region Volumes
+function Test-BootCheckScheduled {
+    # Whether BootExecute holds a disk check that was scheduled for the next start. Such an
+    # entry names its volume ("autocheck autochk /p \??\C:"). An option alone says nothing:
+    # Windows Server has "autocheck autochk /q /v *" there as it comes. Pure, for the tests.
+    param([string[]]$BootExecute)
+    return (@($BootExecute | Where-Object { $_ -match 'autochk\s+/.*\\\?\?\\' }).Count -gt 0)
+}
+
 function Get-VolumeCheckPlan {
     # What the volume step does with each fixed volume. Pure, so it can be tested anywhere.
     #   Full    chkdsk /f: at once when nothing is using the volume, otherwise at the next
@@ -3827,6 +3837,55 @@ function Clear-UpdateDownloadCache {
     }
 }
 
+function Test-UpdatePageStale {
+    # Whether Windows' own update page (Settings, Windows Update) shows an old list: Win-Maint
+    # installed something (-LastInstall) after the last check that Windows made itself
+    # (-LastCheck), or repaired Windows Update in this run, which takes the history away.
+    # Where Windows never checked there is no list. Pure, for the tests.
+    param($LastCheck, $LastInstall, [bool]$Repaired = $false)
+    if (-not $LastCheck -or ([datetime]$LastCheck).Year -lt 2000) { return $false }
+    if ($Repaired) { return $true }
+    if (-not $LastInstall) { return $false }
+    return (([datetime]$LastInstall) -gt ([datetime]$LastCheck))
+}
+
+function Get-UpdatePageCheck {
+    # When Windows last checked for updates itself, in local time, or nothing when it never
+    # did or does not say. A search through the update interface, which is what a run makes,
+    # does not count there.
+    try {
+        $last = (New-Object -ComObject Microsoft.Update.AutoUpdate).Results.LastSearchSuccessDate
+        if ($last -is [datetime]) { return $last.ToLocalTime() }
+    }
+    catch { Write-Verbose ('Windows does not say when it last checked for updates: {0}' -f $_.Exception.Message) }
+}
+
+function Sync-UpdatePage {
+    # Has Windows check for updates itself when its own update page shows an old list. That
+    # page keeps the list of Windows' last own check, over restarts too, and what is installed
+    # through the update interface does not reach it: a server that was up to date went on
+    # showing four updates as "Pending install". The request is the one behind the button
+    # "Check for updates"; the quieter StartScan was seen to do nothing. Windows before
+    # Windows 10 has no such list and no UsoClient.
+    $client = Join-Path $env:windir 'System32\UsoClient.exe'
+    if (-not (Test-Path -LiteralPath $client)) { return }
+    $before = Get-UpdatePageCheck
+    $own = @(Get-UpdateHistory | Where-Object { $_.Client -eq 'Win-Maint' -and $_.Operation -eq 1 -and $_.Result -in 2, 3 } | Sort-Object Date -Descending)
+    $lastInstall = if ($own) { $own[0].Date } else { $null }
+    if (-not (Test-UpdatePageStale -LastCheck $before -LastInstall $lastInstall -Repaired $UpdateRepaired)) { return }
+    if (-not (Confirm-Action 'Settings, Windows Update' 'Have Windows check for updates, so that its page shows what is installed')) { return }
+    try {
+        Set-UiProgress -Activity 'Windows Update' -Status 'Windows checks for updates itself, for its page in Settings'
+        # Windows PowerShell 5.1: Start-Process has no -WhatIf, and none is needed here
+        Start-Process -FilePath $client -ArgumentList 'StartInteractiveScan' -WindowStyle Hidden
+        $until = (Get-Date).AddSeconds($UpdatePageSeconds)
+        do { Start-Sleep -Seconds 3; $now = Get-UpdatePageCheck } while ((-not $now -or $now -le $before) -and (Get-Date) -lt $until)
+        if ($now -and $now -gt $before) { Write-Info 'Windows has checked for updates itself, so its page in Settings shows what is installed.' }
+        else { Write-Info 'The Windows Update page in Settings may show an old list until Windows checks again. "Check for updates" there does it at once.' }
+    }
+    catch { Write-Info ('Windows could not be asked to check for updates itself: {0}' -f $_.Exception.Message) }
+}
+
 function Remove-OldProfiles {
     $cutoff = (Get-Date).AddDays(-$ProfileAge)
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -4207,6 +4266,7 @@ $UpdateQuietSeconds = 60       # nothing changed for this long: the line says wh
 $UpdateLookSeconds = 15        # how far apart the two looks at the update programs are
 $UpdateBusySeconds = 0.5       # processor seconds between two looks that count as work
 $UpdateIdleSeconds = 90        # no work seen for this long: "no sign of work" (one quiet look is not enough)
+$UpdatePageSeconds = 90        # how long a run waits for the check that Windows makes itself (Sync-UpdatePage)
 # The programs that download and install updates, and the services whose host programs do
 # by name; whatever those services start counts too, whatever it is called (see Get-UpdateWorkerTime)
 $UpdateWorkers = @('TiWorker', 'TrustedInstaller', 'MoUsoCoreWorker', 'wuauclt', 'msiexec', 'MpSigStub', 'MpCmdRun', 'MRT', 'wusa', 'DismHost', 'SetupHost', 'WindowsUpdateBox')
@@ -4295,6 +4355,7 @@ function Get-UpdateHistory {
                 Operation = [int]$entry.Operation
                 Result    = [int]$entry.ResultCode
                 Code      = ConvertTo-ErrorCodeText $entry.HResult
+                Client    = [string]$entry.ClientApplicationID
             }
         }
     }
@@ -11005,7 +11066,7 @@ function Add-InventorySystem {
     $next = Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Control\ComputerName\ComputerName' 'ComputerName'
     if ($active -and $next -and $active -ne $next) { $pending += 'a new computer name' }
     $boot = @(Get-RegistryValue 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' 'BootExecute')
-    if (@($boot | Where-Object { $_ -match 'autochk\s+/' }).Count -gt 0) { $pending += 'a disk check before Windows starts' }
+    if (Test-BootCheckScheduled -BootExecute $boot) { $pending += 'a disk check before Windows starts' }
     $windows.PendingRestart = if ($pending) { 'Yes: ' + ($pending -join ', ') } else { 'No' }
     $facts.PendingRestart = $pending
 
