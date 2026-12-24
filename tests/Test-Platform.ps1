@@ -14,7 +14,7 @@ param([string]$ScriptPath = (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/W
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$null, [ref]$null)
 foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
-    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Get-UpdateSizeText', 'ConvertTo-UpdateRow', 'Get-UpdateCacheKeepReason', 'Test-UpdatePageStale', 'Test-BootCheckScheduled', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
+    if ($f.Name -in 'Resolve-PlatformProfile', 'Format-Size', 'Format-Duration', 'Get-UpdateProgressText', 'Get-UpdateSizeText', 'ConvertTo-UpdateRow', 'Get-UpdateCacheKeepReason', 'Test-UpdatePageStale', 'Test-BootCheckScheduled', 'Initialize-TempFolder', 'Test-UpdateBusy', 'Wait-UpdateJob', 'Get-UpdateWorkerTime', 'Get-IsoNamePattern', 'Format-IsoNamePattern', 'Get-MicrosoftSource', 'Get-MicrosoftSourceRank', 'Get-MicrosoftItemOrder', 'Get-RepairImageFit', 'Get-ImageDecision', 'ConvertFrom-CatalogAnswer', 'Select-CatalogItem', 'Get-DismSourceRefusal', 'Get-ComponentStoreVerdict', 'Test-ImageReplaced', 'Get-EditionFamily', 'Get-RepairSourceOrder', 'Get-LocalImageOrder', 'Get-VolumeCheckPlan', 'ConvertTo-ErrorCodeText', 'Get-UpdateErrorKind', 'Get-UpdateRepairReason', 'Get-UpdateSearchError', 'Test-CleanMgrBusy', 'ConvertFrom-KitList', 'Compare-KitVersion', 'Get-UpdateSourceList', 'Get-UpdateDecision', 'Get-RelaunchArgument', 'ConvertTo-ArgumentText', 'Test-AiEndpoint', 'ConvertTo-KitNote', 'Get-KitSigningText', 'Test-KitSignature', 'Get-UpdatedNotice', 'Test-ScriptText', 'Get-AccessWriter', 'Get-FolderProtectionPlan', 'Test-RecycleBinAccount', 'Get-RecycleBinPlan', 'Get-RecycleBinResult', 'Get-CleanMgrHandlerPlan') { . ([scriptblock]::Create($f.Extent.Text)) }
 }
 foreach ($name in '$UpdateBeatSeconds', '$UpdateQuietSeconds', '$UpdateLookSeconds', '$UpdateBusySeconds', '$UpdateIdleSeconds', '$MicrosoftSources', '$UpdateErrorKinds', '$CleanMgrBusy', '$UpdateSources', '$UpdateScriptName', '$UpdateNotesMax', '$UpdateNoteLength', '$UpdateKeys', '$FolderTrustedSids', '$CleanMgrHandlers') {
     $a = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $name }, $false) | Select-Object -First 1 -Wait
@@ -1104,6 +1104,39 @@ $through = @(
     ([string]$bodies['Remove-Folder']).Contains('Remove-EntryTree ')
 )
 Test-Clean 'deletes an entry, the old files of a folder and a whole folder by handle' 'True|True|True' ($through -join '|')
+Test-Clean 'leaves the temporary folders of the sessions in the profiles' 'True' ([string]($bodies['Invoke-Cleanup'] -match "AppData\\Local\\Temp'\) .*-KeepSessionFolder"))
+
+# The temporary folder of the process. In a remote desktop session it is a folder of that
+# session alone; when it had gone, nothing could be compiled any more: the Windows Update
+# step failed with "The system cannot find the path specified", the disk use by folder was
+# missing, and Disk Cleanup was taken for standing still. So it is made again at the start
+# and before every step.
+if (-not (Get-Command Initialize-TempFolder -CommandType Function -ErrorAction SilentlyContinue)) {
+    $bad++; 'FAIL the clean-up a temporary folder that has gone is not made again (no Initialize-TempFolder)'
+}
+else {
+    $realTemp = $env:TEMP; $realTmp = $env:TMP
+    $goneTemp = Join-Path ([IO.Path]::GetTempPath()) ('win-maint-temp-test-' + [guid]::NewGuid().ToString('N'))
+    try {
+        $env:TEMP = Join-Path $goneTemp '3'; $env:TMP = Join-Path $goneTemp '4'
+        $WhatIfPreference = $true
+        try { Initialize-TempFolder } finally { $WhatIfPreference = $false }
+        Test-Clean 'a temporary folder that has gone is made again, in a preview too' 'True|True' ('{0}|{1}' -f (Test-Path -LiteralPath $env:TEMP), (Test-Path -LiteralPath $env:TMP))
+        Initialize-TempFolder
+        Test-Clean 'and one that is there is left as it is' 'True' ([string](Test-Path -LiteralPath $env:TEMP))
+        $env:TEMP = ''; $env:TMP = ''
+        $threw = ''
+        try { Initialize-TempFolder } catch { $threw = $_.Exception.Message }
+        Test-Clean 'nothing happens where none is set' '' $threw
+    }
+    finally {
+        $env:TEMP = $realTemp; $env:TMP = $realTmp
+        if (Test-Path -LiteralPath $goneTemp) { [IO.Directory]::Delete($goneTemp, $true) }
+    }
+}
+$stepText = [string]($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-Step' }, $false) | Select-Object -First 1 -Wait)
+$made = $stepText.IndexOf('Initialize-TempFolder'); $runs = $stepText.IndexOf('& $Action')
+Test-Clean 'the temporary folder is looked at before every step' 'True' ([string]($made -gt 0 -and $made -lt $runs))
 
 # The folders the Cleanup step removes outright are leftovers that nothing needs: what the
 # installer of a driver or of a vendor's tool unpacked into the root of the system drive

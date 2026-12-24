@@ -842,6 +842,23 @@ try {
         Test-That 'one question for the folder, with what is to go' ((@($script:asked) -join ' / ') -eq ($top + '|Delete 6 file(s) older than 5 day(s), 0 KB')) (@($script:asked) -join ' / ')
         Test-That 'and one line that says what went' ((@($script:said) -join ' / ') -eq ('Gray|' + $top + ': 6 file(s), 0 KB')) (@($script:said) -join ' / ')
 
+        # Windows gives every remote desktop session a temporary folder of its own: a folder
+        # named by a number in the temporary folder of the account. It is empty most of the
+        # time and has to be there. A run in such a session deleted its own, and everything
+        # it compiled afterwards failed (up to 2026.12.23.3).
+        foreach ($keep in $true, $false) {
+            $temp = New-TestFolder (Join-Path $WorkFolder ('session-temp-' + $keep))
+            $null = New-TestFolder (Join-Path $temp '3')
+            New-TestFile (Join-Path (New-TestFolder (Join-Path $temp '12')) 'old.tmp') -Days 3
+            $null = New-TestFolder (Join-Path (Join-Path $temp 'setup') '4')
+            $null = New-TestFolder (Join-Path $temp '3a')
+            New-TestFile (Join-Path $temp 'old.tmp') -Days 3
+            if ($keep) { Remove-OldFiles -Path $temp -OlderThanDays 1 -KeepSessionFolder } else { Remove-OldFiles -Path $temp -OlderThanDays 1 }
+            $left = @(Get-ChildItem -LiteralPath $temp -Recurse -Force | Sort-Object FullName | ForEach-Object { $_.FullName.Substring($temp.Length + 1) }) -join ', '
+            if ($keep) { Test-That 'the temporary folder of a session stays when it is empty, and only that; old files in it go' ($left -eq '12, 3') $left }
+            else { Test-That 'elsewhere a folder named by a number goes like any other' ($left -eq '') $left }
+        }
+
         $script:asked.Clear(); $script:said.Clear()
         $logs = New-TestFolder (Join-Path $WorkFolder 'logs')
         New-TestFile (Join-Path $logs 'a.log') -Days 1

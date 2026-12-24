@@ -1,4 +1,4 @@
-2026.12.23.3
-- After updates were installed, the Windows Update page in Settings could go on listing them as "Pending install", even after a restart.
-- A run now has Windows check for updates itself at the end of the Windows Update step, so that page shows what is installed.
-- The report no longer says on every Windows Server that a disk check is waiting for a restart when none was scheduled.
+2026.12.23.4
+- In a remote desktop session the clean-up could delete the session's own temporary folder, because it was empty. That folder now stays.
+- That is what made Windows Update fail with "The system cannot find the path specified", left disk use out of the report and slowed Disk Cleanup.
+- If the temporary folder has gone for any other reason, a run makes it again before each step.

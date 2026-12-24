@@ -452,7 +452,7 @@ if ($UiEvents) {
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 }
 catch { Write-Verbose ('TLS 1.2 not switched on: {0}' -f $_.Exception.Message) }
 
-$ScriptVersion = '2026.12.23.3'
+$ScriptVersion = '2026.12.23.4'
 $UserAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Win-Maint/' + $ScriptVersion
 
 # The steps, in the order they run. Key names the step's controls in the window, Skip is the
@@ -828,6 +828,20 @@ function Set-StepOutcome {
     $script:StepNote = $Note
 }
 
+function Initialize-TempFolder {
+    # Makes the temporary folder of this process again when it has gone. In a remote desktop
+    # session it is a folder of that session alone (...\Temp\3), empty most of the time, and
+    # whatever clears empty folders away can take it: the clean-up of a run did (up to
+    # 2026.12.23.3). Without it nothing can be compiled, and what a step compiles then fails
+    # with "The system cannot find the path specified". A .NET call, so that a preview does
+    # it too.
+    foreach ($folder in @(@($env:TMP, $env:TEMP) | Where-Object { $_ } | Select-Object -Unique)) {
+        if (Test-Path -LiteralPath $folder) { continue }
+        try { $null = [IO.Directory]::CreateDirectory($folder) }
+        catch { Write-Verbose ('The temporary folder {0} could not be made: {1}' -f $folder, $_.Exception.Message) }
+    }
+}
+
 function Invoke-Step {
     param(
         [string]$Name,
@@ -850,6 +864,8 @@ function Invoke-Step {
     $script:StepNote = ''
     $script:ReportStep = $Name     # what the step warns about from here on goes to the report under its name
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    # The step before, or another program, may have taken it away
+    Initialize-TempFolder
     try {
         & $Action $Platform
         $status = if ($script:StepStatus) { $script:StepStatus } else { 'OK' }
@@ -2986,6 +3002,8 @@ namespace WinMaint
             public bool Count;
             public long Before;
             public string Filter;
+            // A folder named by a number, directly in the folder, stays when it is empty
+            public bool KeepNumbered;
             public IntPtr Buffer;
             public HandleDeleteResult Result;
         }
@@ -3337,6 +3355,15 @@ namespace WinMaint
             }
         }
 
+        private static bool IsNumber(string name)
+        {
+            foreach (char c in name)
+            {
+                if (c < '0' || c > '9') { return false; }
+            }
+            return name.Length > 0;
+        }
+
         // Opens a folder that was listed, to go through it. What the handle is open on
         // decides here too: a link or a file that has taken the folder's place since it
         // was listed is not gone into. Null when there is nothing to go through.
@@ -3404,7 +3431,7 @@ namespace WinMaint
                         level.MayDelete = mayDelete;
                         level.MayWrite = mayWrite;
                         level.Again = !job.Everything && !job.Count;
-                        level.Goes = true;
+                        level.Goes = !(job.KeepNumbered && parent.Depth == 0 && IsNumber(name));
                         return level;
                     }
                     // Not a folder to go through. Where everything goes, it is deleted as
@@ -3617,7 +3644,7 @@ namespace WinMaint
             return result;
         }
 
-        private static HandleDeleteResult Old(string folder, DateTime before, string filter, bool count)
+        private static HandleDeleteResult Old(string folder, DateTime before, string filter, bool count, bool keepNumbered)
         {
             HandleDeleteResult result = new HandleDeleteResult();
             string leaf;
@@ -3627,6 +3654,7 @@ namespace WinMaint
             job.Count = count;
             job.Before = before.ToFileTimeUtc();
             job.Filter = filter;
+            job.KeepNumbered = keepNumbered;
             job.Result = result;
             job.Buffer = Marshal.AllocHGlobal(BufferSize);
             try
@@ -3647,14 +3675,15 @@ namespace WinMaint
         // changed.
         public static HandleDeleteResult MeasureOld(string folder, DateTime before, string filter)
         {
-            return Old(folder, before, filter, true);
+            return Old(folder, before, filter, true, false);
         }
 
         // Deletes those files, and then the folders in the folder that are left empty.
-        // The folder itself stays.
-        public static HandleDeleteResult RemoveOld(string folder, DateTime before, string filter)
+        // The folder itself stays, and so does, with keepNumbered, a folder directly in it
+        // that is named by a number: the temporary folder of a session.
+        public static HandleDeleteResult RemoveOld(string folder, DateTime before, string filter, bool keepNumbered)
         {
-            return Old(folder, before, filter, false);
+            return Old(folder, before, filter, false, keepNumbered);
         }
     }
 }
@@ -3696,8 +3725,11 @@ function Remove-OldFiles {
     # to, or that is one, is not cleaned at all. Such a link is named, once in a run;
     # Windows' own links for older programs (Default User, All Users: hidden and marked as
     # system) are passed over without a word. The line afterwards says what went, and of
-    # how many when a program had some of the files open.
-    param([string[]]$Path, [int]$OlderThanDays = 0, [string]$Filter = '*')
+    # how many when a program had some of the files open. With -KeepSessionFolder a folder
+    # named by a number stays, although it is empty: in the temporary folder of an account
+    # it is the one Windows gave to a remote desktop session, whose programs, this run
+    # among them, need it to be there. Windows deletes it itself when the session ends.
+    param([string[]]$Path, [int]$OlderThanDays = 0, [string]$Filter = '*', [switch]$KeepSessionFolder)
     if (-not (Initialize-HandleDelete)) { return }
     $cutoff = (Get-Date).AddDays(-$OlderThanDays)
     foreach ($pattern in $Path) {
@@ -3720,7 +3752,7 @@ function Remove-OldFiles {
             $age = if ($OlderThanDays -gt 0) { ' older than {0} day(s)' -f $OlderThanDays } else { '' }
             if (-not (Confirm-Action $folder.FullName ('Delete {0} file(s){1}, {2}' -f $found.Files, $age, (Format-Size $found.Bytes)))) { continue }
 
-            $gone = [WinMaint.HandleDelete]::RemoveOld($folder.FullName, $cutoff, $Filter)
+            $gone = [WinMaint.HandleDelete]::RemoveOld($folder.FullName, $cutoff, $Filter, [bool]$KeepSessionFolder)
             if ($gone.Files -ge $found.Files) { Write-Info ('{0}: {1} file(s), {2}' -f $folder.FullName, $gone.Files, (Format-Size $gone.Bytes)) }
             else {
                 # Temporary files that a program has open are nothing unusual: said, but not in yellow
@@ -4164,7 +4196,7 @@ function Invoke-Cleanup {
 
     Write-Section 'Temp files, logs and dumps'
     Remove-OldFiles -Path (Join-Path $env:windir 'Temp') -OlderThanDays $DaysToDelete
-    Remove-OldFiles -Path (Join-Path $UsersRoot '*\AppData\Local\Temp') -OlderThanDays $DaysToDelete
+    Remove-OldFiles -Path (Join-Path $UsersRoot '*\AppData\Local\Temp') -OlderThanDays $DaysToDelete -KeepSessionFolder
     Remove-OldFiles -Path (Join-Path $env:windir 'Logs\CBS') -Filter '*.log'
     Remove-OldFiles -Path (Join-Path $env:SystemDrive 'inetpub\logs\LogFiles') -OlderThanDays $IisLogAge
     Remove-OldFiles -Path (Join-Path $env:windir 'minidump')
@@ -16257,6 +16289,7 @@ function Show-MaintenanceWindow {
 #endregion
 
 #region Run
+Initialize-TempFolder
 # Storing or deleting an AI key is all such a run does
 if ($SetAiKey -or $ForgetAiKey) {
     if ($ForgetAiKey) { Invoke-AiKeyRemoval } else { Invoke-AiKeySetup }
